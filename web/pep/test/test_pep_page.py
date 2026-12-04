@@ -221,7 +221,10 @@ def main():
         ctx, page, errors = open_case(browser, base, "preview", STATUS_BASE, wallet=True)
         check(page.is_visible("#banner-preview"), "preview: banner visible")
         check(not page.is_visible("#banner-paused"), "preview: no pause banner")
-        check("Not PEPE" in page.inner_text(".pep-notpepe"), "preview: not-PEPE notice")
+        check(page.locator(".pep-notpepe").count() == 0, "preview: no not-PEPE banner in the hero")
+        faq_pepe = " ".join(page.text_content("#faq").split())
+        check("ERC-20 PEPE" in faq_pepe and "0xFb9E713401B7b9Eb60901e6528Cb59c1149Ccf3F" in faq_pepe and "Who pays the gas?" in faq_pepe,
+              "preview: FAQ explains wPEP vs PEPE with the contract and who pays gas")
         body = page.inner_text("body").lower()
         check("trustless" not in body.replace("not trustless", ""), "preview: never claims trustless")
         check("decentralized bridge" not in body, "preview: no 'decentralized bridge'")

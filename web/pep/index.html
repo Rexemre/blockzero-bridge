@@ -19,7 +19,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="https://bloz.org/assets/favicon-32.png?v=11" />
   <meta name="theme-color" content="#05070A" />
   <link rel="stylesheet" href="../styles.css?v=3" />
-  <link rel="stylesheet" href="./pep.css?v=2" />
+  <link rel="stylesheet" href="./pep.css?v=3" />
   <style id="bz-suite-fallback">nav.bz-suite{display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px;padding:10px 24px;background:#05070a;border-bottom:1px solid rgba(111,231,255,.16);font-family:sans-serif}nav.bz-suite a{color:#bfc7d5;text-decoration:none}nav.bz-suite .bz-suite-brand img{height:40px;width:auto;vertical-align:middle}nav.bz-suite .bz-suite-links{display:flex;flex-wrap:wrap;gap:6px 18px}nav.bz-suite a.active{color:#2ee6a8}nav.bz-suite .bz-suite-live{display:none}</style>
   <link rel="stylesheet" href="https://bloz.org/assets/bloz-header.css?v=30" />
 </head>
@@ -60,12 +60,6 @@
         Wrap native <strong>Pepecoin (PEP)</strong> to <strong>wPEP</strong> (BEP-20) on BNB Smart Chain and unwrap
         back to native PEP. 1 wPEP is backed by 1 PEP held in custody by Block Zero.
       </p>
-
-      <div class="pep-notpepe" role="note">
-        <strong>Not PEPE.</strong> wPEP is a wrapped version of the Pepecoin blockchain coin (PEP, addresses start
-        with <code>P</code>). It is <strong>not</strong> the ERC-20 memecoin “PEPE” and <strong>not</strong> an
-        official token of the Pepecoin project.
-      </div>
 
       <div id="reserves" class="reserves">Loading reserve…</div>
 
@@ -190,9 +184,26 @@
     <!-- ============ FAQ ============ -->
     <section class="panel pep-faq" id="faq">
       <h2>FAQ</h2>
+      <details><summary>Is wPEP the same as the ERC-20 PEPE meme token?</summary>
+        <p>No. wPEP is native <strong>Pepecoin (PEP)</strong>, a coin with its own blockchain (addresses start with <code>P</code>),
+          wrapped 1:1 onto BNB Smart Chain. Every wPEP is backed by 1 PEP held in custody by Block Zero. The only wPEP contract is
+          <a href="https://bscscan.com/token/0xFb9E713401B7b9Eb60901e6528Cb59c1149Ccf3F" target="_blank" rel="noopener"><code>0xFb9E713401B7b9Eb60901e6528Cb59c1149Ccf3F</code></a>
+          on BSC. It is not related to PEPE on Ethereum, and it is not an official token of the Pepecoin project.</p></details>
+      <details><summary>How do I wrap and unwrap?</summary>
+        <p><strong>Wrap:</strong> connect your own BSC wallet, get your personal PEP deposit address, send PEP to it and, once the
+          deposit is confirmed, click <strong>Claim wPEP</strong>. <strong>Unwrap:</strong> open the Unwrap tab, enter the amount and your
+          Pepecoin address (starts with <code>P</code>) and confirm in your wallet; Block Zero then sends native PEP to that address.</p></details>
+      <details><summary>Who pays the gas?</summary>
+        <p>You do. Claiming wPEP and unwrapping are transactions you sign yourself, so you need a little BNB on BNB Smart Chain for gas.
+          Block Zero does not pay or refund gas. On unwrap, the Pepecoin network fee for the payout is deducted from the PEP you receive.</p></details>
+      <details><summary>How can I check the backing?</summary>
+        <p>The reserve is public: see the <a href="#custody">reserve proof</a> on this page, the live
+          <a href="/api/pep/reserve" target="_blank" rel="noopener">reserve status</a> from the bridge service, and compare it with
+          <a href="https://bscscan.com/token/0xFb9E713401B7b9Eb60901e6528Cb59c1149Ccf3F" target="_blank" rel="noopener">wPEP totalSupply on BscScan</a>.</p></details>
       <details><summary>How long does a wrap take?</summary>
         <p>Pepecoin makes a block about every minute. We wait for <span class="conf-text">60</span> confirmations (about 1 hour) before your
-          claim voucher appears. Claiming on BSC takes a few seconds.</p></details>
+          claim voucher appears. Larger deposits wait longer for safety: 120 confirmations from 100,000 PEP, 360 from 1,000,000 PEP and
+          720 (about 12 hours) from 10,000,000 PEP. Claiming on BSC takes a few seconds.</p></details>
       <details><summary>What does it cost?</summary>
         <p><span class="fee-bps-text">0.8%</span> bridge fee on wrap and on unwrap, plus BNB gas on BSC (you pay it in your wallet) and, on unwrap,
           the Pepecoin network fee, which is deducted from the PEP you receive.</p></details>

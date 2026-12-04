@@ -8,13 +8,8 @@
 .pep-banner--warn { background: rgba(240,180,41,0.12); color: #ffd98a; border-color: rgba(240,180,41,0.4); }
 .pep-banner--err  { background: rgba(232,93,93,0.16); color: #ffb3b3; border-color: rgba(232,93,93,0.5); }
 
-.pep-notpepe {
-  max-width: 640px; margin: 1rem auto 0; padding: 0.75rem 1rem;
-  border: 1px solid rgba(240,180,41,0.4); border-radius: var(--radius-sm);
-  background: rgba(240,180,41,0.07); color: var(--text);
-  font-size: 0.88rem; line-height: 1.5; text-align: left;
-}
-.pep-notpepe code, .steps code, .trust-list code { font-family: var(--mono); color: var(--cyan); }
+.steps code, .trust-list code, .pep-faq code { font-family: var(--mono); color: var(--cyan); }
+.pep-faq code { word-break: break-all; }
 
 .pep-wallet-line { margin-top: 0.6rem; font-size: 0.82rem; color: var(--muted); font-family: var(--mono); word-break: break-all; }
 
