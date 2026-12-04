@@ -27,6 +27,11 @@ const config: HardhatUserConfig = {
       chainId: 97,
       accounts: deployerKey ? [deployerKey] : [],
     },
+    bsc: {
+      url: process.env.BSC_RPC_URL ?? "https://bsc-dataseed.bnbchain.org",
+      chainId: 56,
+      accounts: deployerKey ? [deployerKey] : [],
+    },
     hardhat: { chainId: 31337, hardfork: "cancun" },
   },
 };
