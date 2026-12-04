@@ -1,0 +1,71 @@
+# wPEP-Brücke (Wrapped Pepecoin auf BSC): Architektur
+
+Stand 2026-12-04, Zweig `feature/wpep`. Entscheid Marlon 04.12.2026: bauen, als Erweiterung der BLOZ-Bridge-Infrastruktur
+(Vorlage: Planungsbericht Task 20261204-132515-5813).
+
+## Grundsatz: verwahrt, nicht trustless (Geld-Regel G10)
+
+Block Zero verwahrt das native PEP. 1 wPEP ist durch 1 PEP in den Wallets von Block Zero gedeckt; das erzwingt kein
+Vertrag. Öffentliche Texte sagen genau das: «custodial, held by Block Zero, reserve publicly verifiable». Nie «trustless»,
+«decentralized bridge» oder Ähnliches. Kein offizieller Pepecoin-Token; Verwechslung mit dem ERC-20 «PEPE» aktiv
+vermeiden (Name «Wrapped PEP (Pepecoin)», Logo/Text mit Pepecoin-Bezug, Hinweis auf der Seite).
+
+## Bausteine
+
+| Teil | Ort | Stand |
+|---|---|---|
+| Pepecoin-Knoten v1.1.0 (Dogecoin-1.14-Linie), `txindex=1`, `listen=0`, RPC nur 127.0.0.1:33873 | mailcow-VPS, systemd `pepecoind`, Datadir `/opt/pepecoin/data` | läuft seit 04.12., synchronisiert |
+| Verträge `WPEP`, `PepWrapClaim`, `PepBridge` | `contracts/pep/`, eigenes Hardhat-Projekt `hardhat.pep.config.ts` (Cancun) | gebaut, 10 Tests grün, nicht deployt |
+| Relayer `wpep-relayer` (eigener Dienst + eigene SQLite, NICHT im BLOZ-Dienst) | `pep-relayer/` | Stufe 1: Adressprüfung, Einzahlungs-Wächter, Gutscheine, Prüfprotokoll; 8 Tests grün |
+| Web (Wrap/Unwrap-Seite, Reserve-Nachweis) | später, bridge.bloz.org/pep | offen |
+| Überwachung (pep-health analog bridge-health) | später | offen |
+
+## Ablauf
+
+**Hin (PEP → wPEP):**
+1. Nutzer verbindet EVM-Wallet, bekommt eine eigene PEP-Einzahladresse (`getnewaddress "wpep-dep-<evm>"`, Zuordnung in
+   `deposit_addresses`). PEP kennt kein Memo, darum Adresse je Nutzer.
+2. `DepositWatcher` liest `listsinceblock(cursor, 60)`. Cursor = nur der zurückgegebene `lastblock` (Lehre aus dem
+   BLOZ-Cursor-Vorfall Aug 2026), unbestätigte Einzahlungen kommen so beim nächsten Lauf wieder.
+3. Ab 60 Bestätigungen (~1 h; 1-Minuten-Blöcke, Merged Mining) Status `confirmed`, dann signiert `VoucherIssuer` einen
+   EIP-712-Gutschein. Nutzer löst ihn selbst ein: `PepWrapClaim.claim(to, amount, pepTxid, vout, deadline, sig)`.
+4. `wrapId = keccak256(pepTxid, vout)`: ein Einzahlungs-Output kann on-chain höchstens einmal prägen, auch wenn die
+   Datenbank verloren geht oder der Signer-Schlüssel leakt.
+
+**Zurück (wPEP → PEP):**
+1. `PepBridge.unwrap(amount, pepAddress)` prüft die Zieladresse vollständig on-chain (base58check: Versionsbyte 56/22 +
+   doppeltes SHA-256). Tippfehler wie bei BLOZ-Unwrap 24 und 43 («1» statt «l») scheitern, bevor etwas verbrannt wird.
+   Gas ca. 107 000 (gemessen im Test).
+2. Burn per `burnFrom`, Ereignis `UnwrapRequested`. Relayer zahlt aus der Hot-Wallet (Stufe 3).
+
+**Sonderfälle (nie automatisch zurückzahlen, sondern prüfen):** `orphan` (Zahlung an Wallet-Adresse ohne Zuordnung),
+`over_cap` (über `maxClaimAmount`), `reorged`, `reorg_after_voucher` (Alarm). Eigene Reserve-Auffüllungen nur an
+Adressen mit Label `reserve-…` (Lehre aus der Orphan-Falle 22.10.2026).
+
+## Sicherheitsarchitektur
+
+**BSC-Seite**
+- Admin aller drei Verträge = `TimelockController` (48 h), Vorschlagender/Ausführender = Safe-Multisig 2-von-3.
+- `WPEP`: Admin hat KEIN `MINTER_ROLE` (anders als wBLOZ). Einziger Minter = `PepWrapClaim`, vergeben per Timelock.
+- `PepWrapClaim`: Höchstbetrag je Gutschein + rollende 24-h-Prägegrenze. Ein gestohlener Signer-Schlüssel kann
+  höchstens die Tagesgrenze prägen; Signer-Wechsel nur per Timelock.
+- Pausieren sofort (Safe + Ops-Schlüssel, `PAUSER_ROLE`), Entpausieren nur per Admin/Timelock.
+
+**PEP-Seite (Verwahrung)**
+- Hot-Wallet = Knoten-Wallet auf dem VPS (Einzahladressen + Auszahlungs-Vorrat), vor Livegang `encryptwallet`.
+  Obergrenze z.B. 10 % der Reserve.
+- Kaltreserve = 2-von-3-P2SH-Multisig (`createmultisig`, Adresse beginnt mit «9»/«A»), Schlüssel getrennt: (1) PC
+  `_privat` (DPAPI), (2) Tresor/offline bei Marlon, (3) macair. Überschuss wandert regelmässig von hot nach kalt;
+  Nachfüllen aus kalt braucht 2 Unterschriften (`signrawtransaction` je Schlüssel, `pepecoin-tx`).
+- Kaltadresse als watch-only (`importaddress`) im Knoten, damit Reserve = hot + kalt automatisch messbar ist.
+
+**Prüfspur**
+- `audit_log` in der Relayer-DB ist per Trigger append-only (kein UPDATE/DELETE).
+- Jede Statusänderung, jeder Gutschein, jede Auszahlung landet dort; später täglicher Export + Reserve-Nachweis
+  (`reserve ≥ totalSupply`) öffentlich auf der Seite.
+
+## Bekannte Grenzen
+- Kein Audit der Verträge (vor Mainnet: mindestens unabhängiger Prüf-Agent + öffentliche Verifizierung auf BscScan).
+- Dogecoin-1.14-Wallet kennt keine Labels im neuen Sinn: Label = «account» (veraltet, funktioniert in v1.1.0).
+- GPG-Signatur des Pepecoin-Releases nicht geprüft, nur SHA-256 gegen `SHA256SUMS.asc` (stimmt überein).
+- Liquidität (PancakeSwap-Pool) ist Geld und braucht Marlons Ja; ohne Pool ist wPEP nur bridge-intern nutzbar.

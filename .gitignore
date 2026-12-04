@@ -11,3 +11,6 @@ typechain-types/
 .bridge-hunt-oz/
 .bridge-verify-build/
 tmp-hunt/
+cache-pep/
+artifacts-pep/
+typechain-types-pep/

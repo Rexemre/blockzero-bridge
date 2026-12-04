@@ -1,0 +1,15 @@
+# Pepecoin-Knoten fuer die wPEP-Bruecke (Block Zero), angelegt 2026-12-04
+server=1
+daemon=0
+txindex=1
+listen=0
+maxconnections=24
+dbcache=300
+maxmempool=100
+rpcbind=127.0.0.1
+rpcallowip=127.0.0.1
+rpcport=33873
+rpcuser=wpepbridge
+# Wallet bleibt aktiv (Einzahladressen), wird vor Livegang verschluesselt
+disablewallet=0
+rpcpassword=CHANGE_ME_generated_on_server

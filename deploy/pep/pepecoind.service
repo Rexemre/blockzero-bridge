@@ -1,0 +1,24 @@
+[Unit]
+Description=Pepecoin Core node (wPEP bridge, Block Zero)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pepecoin
+Group=pepecoin
+ExecStart=/opt/pepecoin/bin/pepecoind -datadir=/opt/pepecoin/data -conf=/opt/pepecoin/data/pepecoin.conf
+ExecStop=/opt/pepecoin/bin/pepecoin-cli -datadir=/opt/pepecoin/data stop
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=300
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+CPUQuota=200%
+MemoryMax=2500M
+PrivateTmp=true
+ProtectSystem=full
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
