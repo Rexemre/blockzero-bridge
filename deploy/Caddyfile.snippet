@@ -1,5 +1,7 @@
 # bridge.bloz.org — BLOZ ↔ wBLOZ bridge UI + API
 # DNS: A record bridge.bloz.org -> 217.160.46.61
+# Copy of the live /etc/caddy/sites/blockzero-bridge.caddy (compared 04.12.2026, only comments differ). The static UI
+# from /opt/blockzero-bridge/web was already live before wPEP; the older repo copy (single reverse_proxy :3010) was stale.
 
 bridge.bloz.org {
 	encode zstd gzip

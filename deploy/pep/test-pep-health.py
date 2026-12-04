@@ -63,6 +63,9 @@ class H(BaseHTTPRequestHandler):
         self._send(200, {"result": S["rpc"][req["method"]], "error": None, "id": req["id"]})
 
 
+EXTRA_ENV: dict = {}
+
+
 def run(tmp: Path, conf: Path, port: int, services: dict, backup_epoch: int | None) -> dict:
     last = tmp / "last.json"
     if backup_epoch is None:
@@ -71,7 +74,7 @@ def run(tmp: Path, conf: Path, port: int, services: dict, backup_epoch: int | No
         last.write_text(json.dumps({"epoch": backup_epoch}))
     env = {**os.environ, "PEP_HEALTH_ENV": str(tmp / "none.env"), "STATE_DIR": str(tmp / "state"),
            "PEP_CONF": str(conf), "PEP_API": f"http://127.0.0.1:{port}", "BACKUP_LAST": str(last),
-           "PEP_HEALTH_FAKE_SERVICES": json.dumps(services), "DISK_WARN_PCT": "100", "DISK_CRIT_PCT": "100"}
+           "PEP_HEALTH_FAKE_SERVICES": json.dumps(services), "DISK_WARN_PCT": "100", "DISK_CRIT_PCT": "100", **EXTRA_ENV}
     p = subprocess.run([sys.executable, str(HERE / "pep-health.py")], env=env, capture_output=True, text=True, timeout=60)
     assert p.returncode == 0, p.stderr
     return json.loads((tmp / "state" / "status.json").read_text())
@@ -129,6 +132,14 @@ def main() -> int:
              ok_svc, {"payout:queued_over_1h": "crit"})
         case("alerts: queued > 1h in preview", lambda s: s["status"].update(alerts={"queuedOver1h": 1}),
              ok_svc, {"payout:queued_over_1h": "ok"})
+        case("alerts: paid but unconfirmed", lambda s: s["status"].update(alerts={"paidUnconfirmed": "5,7"}),
+             ok_svc, {"payout:unconfirmed": "crit"})
+        EXTRA_ENV["MIN_SURPLUS_PEP"] = "20"
+        case("buffer: surplus below MIN_SURPLUS_PEP", lambda s: s["reserve"].update(liabilitiesUnits=str(40 * PEP)),
+             ok_svc, {"reserve:buffer": "warn"})
+        case("buffer: surplus fine", lambda s: s["reserve"].update(liabilitiesUnits=str(20 * PEP)),
+             ok_svc, {"reserve:buffer": "ok"})
+        EXTRA_ENV.clear()
         case("hot share high", lambda s: s["reserve"].update(hotUnits=str(300_000 * PEP), coldUnits=str(700_000 * PEP),
              reserveUnits=str(1_000_000 * PEP), totalSupplyUnits=str(900_000 * PEP)), ok_svc, {"reserve:hot": "warn"})
         case("hot share fine", lambda s: s["reserve"].update(hotUnits=str(100_000 * PEP), coldUnits=str(900_000 * PEP),

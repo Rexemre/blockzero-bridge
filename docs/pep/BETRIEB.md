@@ -39,10 +39,19 @@ Timer sind keine Dauerprozesse; Stand: `systemctl list-timers 'pep-*'`. pep-heal
   `wallet.dat` nach `/opt/pepecoin/data/` (Besitzer `pepecoin`, chmod 600), starten, Passphrase aus Eintrag
   «wPEP Hot-Wallet Passphrase»; DB nach `/opt/wpep-relayer/data/wpep-bridge.db`, dann Relayer **im Halt** starten:
   `PEP_START_HALTED=true` in `/etc/wpep-relayer.env`, `systemctl start wpep-relayer`. Die DB kann bis 24 h älter sein
-  als Wallet und Kette. Abgleich vor dem Freigeben: Cursor holen die Ereignisse selbst nach (BSC ab DB-Cursor, PEP per
-  `listsinceblock`); jede Auszahlung prüft vor dem Senden die Wallet nach `wpep-unwrap-<id>` (keine Doppelzahlung);
-  `/api/pep/status` (counts/alerts) und `/api/pep/reserve` gegen Explorer prüfen. Dann `PEP_START_HALTED` entfernen,
-  `node dist/index.js unhalt "Restore geprüft"`, Dienst neu starten.
+  als Wallet und Kette. **Doppelzahlungs-Gefahr:** Unwraps, die nach dem Backup bezahlt wurden, stehen in der alten DB
+  noch als `queued` (oder werden beim BSC-Nachscan neu angelegt). Wurde auch `wallet.dat` zurückgespielt, fehlt der
+  Kommentar `wpep-unwrap-<id>` dieser Zahlungen (er ist nur Wallet-Metadatum, nicht on-chain). Der Relayer erkennt sie
+  dann nur noch über Zieladresse + Betrag (netto minus höchstens `PEP_PAYOUT_MAX_FEE_UNITS`, Fenster
+  `PEP_PAYOUT_MATCH_WINDOW_H`); passt eine Sendung zu mehreren offenen Unwraps, gehen sie auf `needs_review`. Das ist
+  ein Sicherheitsnetz, keine Garantie. Ablauf darum immer:
+  1. Relayer im Halt starten (oben).
+  2. `cd /opt/wpep-relayer && node dist/index.js restore-guard <aktueller BSC-Block> "Restore <Datum>"`: alle
+     `queued`/`paying`-Unwraps bis zu diesem Block (auch später nachgescannte) → `needs_review`, volle Wallet-Neuindizierung.
+  3. Abgleich je Unwrap: Explorer/Wallet (`listtransactions`) nach einer Sendung an `pep_address` suchen; gezahlte mit
+     txid in der Prüfspur notieren (der Relayer setzt sie beim nächsten Lauf über Adresse + Betrag selbst auf `paid`).
+  4. Nur nachweislich unbezahlte einzeln freigeben: `node dist/index.js release <id> "nie gezahlt, geprüft am …"`.
+  5. `PEP_START_HALTED` entfernen, `node dist/index.js unhalt "Restore geprüft"`, Dienst neu starten.
   HD-Wallet: auch ein älteres Backup nach der Verschlüsselung enthält alle späteren Einzahladressen (gleicher Seed),
   die DB-Zuordnung EVM ↔ Adresse steht aber nur im DB-Backup bzw. im Label `wpep-dep-<evm>` der Adresse.
 
@@ -51,11 +60,31 @@ Timer sind keine Dauerprozesse; Stand: `systemctl list-timers 'pep-*'`. pep-heal
   Hot-Wallet aus vielen kleinen Einzahlungen besteht). Prüfen, Ursache beheben, dann
   `cd /opt/wpep-relayer && node dist/index.js release <id> "<Notiz>"` (Prüfspur). Tagesgrenze-Fälle nach Ablauf des
   24-h-Fensters freigeben.
-- `needs_review`: Absturz zwischen `paying` und txid ohne Wallet-Eintrag. Erst Wallet/Explorer prüfen, ob doch
-  gezahlt wurde; `release` ist sicher, weil vor dem Senden nochmals nach dem Kommentar gesucht wird.
+- `needs_review`: Absturz zwischen `paying` und txid ohne Wallet-Eintrag, mehrdeutige Zuordnung (eine Sendung passt
+  zu zwei offenen Unwraps), Restore-Schutz oder eine konfliktierte Auszahl-Tx (`confirmations < 0`). Erst
+  Wallet/Explorer prüfen, ob doch gezahlt wurde. `release` prüft vor dem Senden nochmals Kommentar und Adresse+Betrag,
+  ersetzt aber nicht den Blick in die Wallet. Konfliktierte Tx: erst `abandontransaction` im Knoten, dann `release`.
+- Alarm `paidUnconfirmed` (pep-health crit): eine als `paid` markierte Auszahlung ist 30 min nach dem Senden noch
+  unbestätigt, konfliktiert oder der Wallet unbekannt. Tx im Explorer prüfen; nie blind neu senden.
 - UTXO-Konsolidierung: der regelmässige Sweep hot → kalt (`cold-reserve.py sweep`) fasst die vielen kleinen
   Einzahlungs-UTXOs zusammen; Nachfüllen aus kalt bringt wenige grosse UTXOs zurück. Darum bleiben grosse
   Auszahlungen klein genug für eine Transaktion.
+
+## Betreiber-Puffer (Reserve-Überschuss)
+Sweep hot → kalt und Nachfüllen kalt → hot kosten PEP-Netzgebühren, die die Reserve verringern, ohne dass die
+Verbindlichkeiten sinken. Ohne Puffer meldet der Reserve-Nachweis nach dem ersten Sweep dauerhaft «nicht gedeckt».
+Darum vor Livegang (Teil der Stufe-5-Freigabe, Geld = Marlons Ja) eigene PEP als Puffer einzahlen, z.B. 100 PEP an
+eine Adresse aus `getnewaddress "reserve-buffer"` (Label beginnt mit `reserve-`, der Relayer wertet sie nicht als
+Einzahlung). `/api/pep/reserve` weist sie als `bufferUnits` aus (Teil von `hotUnits`). pep-health warnt, wenn der
+Überschuss unter `MIN_SURPLUS_PEP` (in `/etc/pep-health.env`, beim Livegang z.B. 20) fällt → Puffer nachfüllen.
+Einzahlungen unter Prüfung (`orphan`, `over_cap`, `below_min`) zählen als Verbindlichkeit, bis sie geklärt sind.
+
+## Bekannte Grenzen der API
+- Neue Einzahladressen: globale Grenze `PEP_NEW_ADDRESSES_PER_HOUR` (60) und je Client 5/h (IPv4 je Adresse, IPv6 je
+  /64). Die Zähler je IP liegen nur im Speicher (Neustart setzt sie zurück). Wer viele IPv4-Adressen oder /64-Netze
+  hat, kann die globale Grenze ausschöpfen und neue Nutzer bis zu einer Stunde aussperren (keine Geldgefahr). Caddy hat
+  auf dem VPS kein `rate_limit`-Modul (Standard-Build); bei Missbrauch Grenze senken, Angreifer-Netze in Caddy per
+  `remote_ip`-Matcher sperren oder Adressvergabe an eine EVM-Signatur binden.
 
 ## Kaltreserve 2-von-3
 Ablauf, Befehle und Regtest-Beleg: `deploy/pep/cold-reserve.md`. Mainnet-Kaltschlüssel sind noch NICHT erzeugt

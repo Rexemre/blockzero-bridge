@@ -84,6 +84,8 @@ LAG_CRIT = cfg("LAG_CRIT_BLOCKS", 4000)      # ~50 min
 STUCK_MIN = cfg("CURSOR_STUCK_MIN", 15)
 HOT_SHARE_WARN_PCT = cfg("HOT_SHARE_WARN_PCT", 20.0)
 HOT_SWEEP_MIN_UNITS = cfg("HOT_SWEEP_MIN_UNITS", 100_000 * 10**8)  # below this reserve the share is not meaningful
+# operator buffer: warn when reserve - liabilities falls below this (0 = off; set e.g. 20 PEP at go-live)
+MIN_SURPLUS_UNITS = int(float(cfg("MIN_SURPLUS_PEP", 0.0)) * 10**8)
 UNLOCK_WARN_S = cfg("UNLOCK_WARN_SECONDS", 120)
 BACKUP_MAX_AGE_H = cfg("BACKUP_MAX_AGE_H", 26.0)
 DISK_WARN, DISK_CRIT = cfg("DISK_WARN_PCT", 88), cfg("DISK_CRIT_PCT", 95)
@@ -245,6 +247,8 @@ def check_relayer(r: Result, prev: dict, installed: bool) -> bool:
         r.add("relayer:pause_needed", "crit", "Angehalten, PepWrapClaim muss von Hand pausiert werden (kein Pauser-Schluessel)")
     if al.get("queuedOver1h") and st.get("payoutsEnabled"):
         r.add("payout:queued_over_1h", "crit", f"{al['queuedOver1h']} Unwrap(s) warten laenger als 1 h")
+    if al.get("paidUnconfirmed"):
+        r.add("payout:unconfirmed", "crit", f"Auszahlung(en) {al['paidUnconfirmed']} 30 min nach dem Senden unbestaetigt/konfliktiert: Tx pruefen, nie blind neu senden")
     if al.get("held"):
         r.add("payout:held", "warn", f"{al['held']} Unwrap(s) zurueckgehalten (Grenze/Fehlversuche): pruefen, dann release")
     if al.get("invalid"):
@@ -274,6 +278,11 @@ def check_reserve(r: Result, installed: bool, prev: dict):
               f"{runs}. Lauf in Folge" + ("" if runs >= 2 else " (Sweep/Claim unterwegs? naechster Lauf entscheidet)"))
     else:
         r.metrics["_deficit_runs"] = 0
+        surplus = reserve - liab
+        r.metrics["surplus_units"] = surplus
+        if MIN_SURPLUS_UNITS > 0 and surplus < MIN_SURPLUS_UNITS:
+            r.add("reserve:buffer", "warn", f"Ueberschuss {pep(surplus)} unter {pep(MIN_SURPLUS_UNITS)}: Betreiber-Puffer "
+                  "(Label reserve-buffer) nachfuellen, er traegt die Netzgebuehren von Sweep/Nachfuellen")
     if reserve >= HOT_SWEEP_MIN_UNITS and reserve > 0:
         share = 100.0 * hot / reserve
         r.metrics["hot_share_pct"] = round(share, 1)

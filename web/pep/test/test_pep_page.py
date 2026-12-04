@@ -38,6 +38,7 @@ STATUS_BASE = {
 RESERVE = {"ts": "2026-12-04T20:00:00Z", "hotUnits": str(120 * P), "coldUnits": str(900 * P),
            "reserveUnits": str(1020 * P), "totalSupplyUnits": str(1000 * P), "openUnwrapUnits": str(5 * P),
            "openVoucherUnits": str(10 * P), "liabilitiesUnits": str(1015 * P), "backed": True,
+           "reviewDepositUnits": str(3 * P), "bufferUnits": str(100 * P),
            "surplusUnits": str(5 * P), "coldAddresses": ["9vyUZPmoRMWFCUXmm5qgw7NPX5b4aiRABc"],
            "reserveNote": "Hot wallet includes 20 PEP confirmed but not yet claimed."}
 TX1, TX2, TX3 = "ab" * 32, "cd" * 32, "ef" * 32
@@ -281,6 +282,7 @@ def main():
         dl = page.inner_text("#reserve-dl")
         check("Owed to users in total" in dl and "1,015" in dl, f"reserve: liabilities row {dl[:200]!r}")
         check("owed to users 1,015" in page.inner_text("#reserves"), "reserve: hero line compares with liabilities")
+        check("manual review" in dl and "operator buffer" in dl, "reserve: review deposits and operator buffer rows")
         check("open unwraps" in page.inner_text("#custody").lower(), "reserve: formula mentions open unwraps")
         faq = " ".join(page.text_content("#faq").split())
         check("issued automatically" in faq and "contact us with the Pepecoin" not in faq, "faq: expired voucher text matches the relayer")

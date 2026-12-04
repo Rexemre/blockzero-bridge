@@ -256,6 +256,7 @@ export class PepDb {
     if (!u) throw new Error(`unknown unwrap ${id}`);
     if (u.status !== "held" && u.status !== "needs_review") throw new Error(`unwrap ${id} is ${u.status}, only held/needs_review can be released`);
     this.db.prepare("UPDATE unwraps SET status = 'queued', attempts = 0, error = NULL, updated_at = ? WHERE id = ?").run(this.now(), id);
+    this.setKv(`released:${id}`, "1"); // exempt from the restore guard
     this.audit("unwrap_released", { id, from: u.status, note, previousError: u.error });
   }
 
@@ -268,6 +269,33 @@ export class PepDb {
   sumDeposits(status: DepositStatus): bigint {
     const rows = this.db.prepare("SELECT amount_units FROM deposits WHERE status = ?").all(status) as { amount_units: string }[];
     return rows.reduce((a, r) => a + BigInt(r.amount_units), 0n);
+  }
+
+  /** pep_txid values already attributed to an unwrap (a wallet send is matched to at most one unwrap). */
+  assignedPepTxids(): Set<string> {
+    const rows = this.db.prepare("SELECT pep_txid FROM unwraps WHERE pep_txid IS NOT NULL").all() as { pep_txid: string }[];
+    return new Set(rows.map((r) => r.pep_txid));
+  }
+
+  /** Rows paid in [fromIso, untilIso] (confirmation watch of fresh payouts). */
+  paidBetween(fromIso: string, untilIso: string): UnwrapRow[] {
+    return this.db.prepare("SELECT * FROM unwraps WHERE status = 'paid' AND paid_at >= ? AND paid_at <= ? ORDER BY id").all(fromIso, untilIso) as UnwrapRow[];
+  }
+
+  /**
+   * Restore guard (after putting back a DB and/or wallet backup): halt, mark every queued/paying unwrap up to
+   * `bscBlock` needs_review, remember the block so rows rescanned later are not paid either, and force a full
+   * wallet re-index. Each row then needs an operator `release` after reconciliation.
+   */
+  restoreGuard(bscBlock: number, note: string): number {
+    this.halt(`restore guard up to BSC block ${bscBlock}: ${note}`);
+    const rows = this.db.prepare("SELECT id, status FROM unwraps WHERE status IN ('queued','paying') AND bsc_block <= ?").all(bscBlock) as { id: number; status: string }[];
+    for (const r of rows) this.setUnwrapStatus(r.id, "needs_review", { error: `restore guard (BSC block <= ${bscBlock})` });
+    const prev = Number(this.getKv("restore_guard_block") || "0");
+    this.setKv("restore_guard_block", String(Math.max(prev, bscBlock)));
+    this.setKv("wallet_full_scan", "1");
+    this.audit("restore_guard", { bscBlock, note, rows: rows.map((r) => r.id) });
+    return rows.length;
   }
 
   unwrapsByStatus(status: UnwrapStatus): UnwrapRow[] {

@@ -14,6 +14,8 @@ import { createApi } from "./api.js";
  *   status           node sync state (read-only)
  *   health           one JSON line for pep-health (node, cursors, halt, open/held/needs_review, reserve vs supply)
  *   unhalt "<note>"  operator clears the halt switch (audited); PepWrapClaim is unpaused separately by the admin
+ *   restore-guard <bscBlock> "<note>"  after putting back a DB and/or wallet backup: halt, every queued/paying
+ *                    unwrap up to that BSC block (and any rescanned later) -> needs_review, full wallet re-index
  *   release <id> "<note>"  operator puts a held / needs_review unwrap back into the payout queue (audited; the
  *                    wallet is searched for an earlier payout of that id before anything is sent)
  * PEP_START_HALTED=true: serve starts halted (restore guard after putting back a DB backup, see docs/pep/BETRIEB.md).
@@ -44,7 +46,11 @@ function build(): Relayer {
     bsc: { startBlock: config.bsc.startBlock, lagBlocks: config.bsc.scanLagBlocks, chunkBlocks: config.bsc.logChunkBlocks },
     voucherValiditySeconds: config.bsc.voucherValiditySeconds,
     signer,
-    payout: { enabled: config.payoutsEnabled, maxUnits: config.payout.maxUnits, dailyUnits: config.payout.dailyUnits, walletPassphrase: config.pep.walletPassphrase, unlockSeconds: config.pep.unlockSeconds },
+    payout: {
+      enabled: config.payoutsEnabled, maxUnits: config.payout.maxUnits, dailyUnits: config.payout.dailyUnits,
+      walletPassphrase: config.pep.walletPassphrase, unlockSeconds: config.pep.unlockSeconds,
+      maxNetworkFeeUnits: config.payout.maxNetworkFeeUnits, matchWindowSeconds: config.payout.matchWindowSeconds,
+    },
     coldAddresses: config.pep.coldAddresses,
     newAddressesPerHour: config.api.newAddressesPerHour,
     newAddressesPerIpHour: config.api.newAddressesPerIpHour,
@@ -161,6 +167,8 @@ async function health(): Promise<number> {
   if (deposits.orphan) warns.push(`deposits:orphan=${deposits.orphan}`);
   if (deposits.over_cap) warns.push(`deposits:over_cap=${deposits.over_cap}`);
   if (db.getKv("payout_waiting_funds")) warns.push("payout:waiting_for_funds");
+  const unconfirmed = db.getKv("paid_unconfirmed");
+  if (unconfirmed) alarms.push(`unwraps:paid_unconfirmed=${unconfirmed}`);
   const queuedOld = db.unwrapsByStatus("queued").filter((u) => Date.now() - Date.parse(u.created_at) > 3600_000).length;
   if (queuedOld && config.payoutsEnabled) alarms.push(`unwraps:queued_over_1h=${queuedOld}`);
   try {
@@ -191,6 +199,14 @@ const run: Record<string, () => Promise<number | void>> = {
     db.setKv("claim_pause_tx", "");
     db.setKv("pause_needed", "");
     console.log("halt cleared (PepWrapClaim stays paused until the admin unpauses it)");
+  },
+  "restore-guard": async () => {
+    const block = Number(process.argv[3]);
+    const note = process.argv.slice(4).join(" ").trim();
+    if (!Number.isInteger(block) || block <= 0 || !note) throw new Error('usage: restore-guard <bscBlockAtRestore> "<what was restored>"');
+    const db = new PepDb(config.dbPath);
+    const n = db.restoreGuard(block, note);
+    console.log(`halted; ${n} queued/paying unwrap(s) up to BSC block ${block} -> needs_review; reconcile, then release one by one and unhalt`);
   },
   release: async () => {
     const id = Number(process.argv[3]);

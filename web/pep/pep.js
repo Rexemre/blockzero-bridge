@@ -233,8 +233,10 @@
     row("wPEP totalSupply", fmt(r.totalSupplyUnits) + " wPEP", "https://bscscan.com/token/" + contracts().wPEP);
     row("Open unwraps (burned, PEP being paid)", fmt(r.openUnwrapUnits || "0") + " PEP");
     row("Deposits not yet minted", fmt(r.openVoucherUnits || "0") + " PEP");
+    if (r.reviewDepositUnits && r.reviewDepositUnits !== "0") row("Deposits under manual review", fmt(r.reviewDepositUnits) + " PEP");
     row("Owed to users in total", fmt(liabilities(r)) + " PEP");
     row("Surplus", fmt(r.surplusUnits) + " PEP");
+    if (r.bufferUnits != null) row("of which operator buffer (pays network fees)", fmt(r.bufferUnits) + " PEP");
     row("Status", r.backed ? "Fully backed" : "Reserve below what is owed – bridge should pause");
     (r.coldAddresses || []).forEach(function (a) { row("Cold reserve address", a, PEP_EXPLORER_ADDR + encodeURIComponent(a)); });
     row("Measured", r.ts ? new Date(r.ts).toLocaleString() : "–");

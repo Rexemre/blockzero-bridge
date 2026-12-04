@@ -10,6 +10,10 @@ export interface PayoutConfig {
   /** Encrypted hot wallet: unlocked for `unlockSeconds` around each send, locked again right after. */
   walletPassphrase: string;
   unlockSeconds: number;
+  /** Largest PEP network fee a payout can carry (sendtoaddress subtracts it): address+amount match tolerance. */
+  maxNetworkFeeUnits?: bigint;
+  /** Wallet sends this far before an unwrap's created_at still count as its payment (restored / rescanned rows). */
+  matchWindowSeconds?: number;
 }
 
 export interface PayoutResult {
@@ -30,53 +34,190 @@ const NO_TX_RETRY = new Set([-6, -13, -14]); // insufficient funds, unlock neede
 
 type PayOutcome = "paid" | "held" | "review" | "funds" | "stop" | "retry" | "invalid";
 
+/** A wallet send as seen in listtransactions (one entry per paid output). */
+export interface WalletSend {
+  txid: string;
+  address: string;
+  units: bigint;
+  comment: string;
+  confirmations: number;
+  time: number;
+}
+
 /**
  * Pays queued unwraps from the hot wallet.
  *
- * Idempotency, in three layers:
- * 1. Before every sendtoaddress the whole wallet history is searched for a send with comment "wpep-unwrap-<id>";
- *    found -> paid without sending. This also covers a DB restored from an older backup (rows back in `queued`).
- * 2. The row is set to `paying` BEFORE sendtoaddress and the txid stored right after. A row found in `paying`
- *    without txid is resolved only via that wallet record: found -> paid, not found -> needs_review. Never resent.
- * 3. A node error other than -6/-13/-14 (e.g. -4: in the 0.14 code line the tx may already be in the wallet when the
- *    mempool rejects it, and the wallet rebroadcasts it later) is checked against the wallet record again. Only when
- *    no tx exists does it count as a failed attempt; after MAX_ATTEMPTS the row goes to `held` and the queue moves on.
+ * Idempotency, in four layers:
+ * 1. Before every sendtoaddress the wallet history is searched for a send with comment "wpep-unwrap-<id>";
+ *    found -> paid without sending (conflicted, confirmations < 0 -> needs_review). Covers a DB restored from an
+ *    older backup while the wallet is current.
+ * 2. The comment is wallet metadata only (not on-chain): if wallet.dat was restored together with the DB, the rescan
+ *    finds later payouts without it. So a send to the same address with the net amount minus at most the network
+ *    fee, not attributed to any other unwrap, also counts as this unwrap's payment ("matched_by_address_amount");
+ *    if another open unwrap could claim the same send, the row goes to needs_review. Plus
+ *    `restore-guard <bscBlock>` (index.ts): every queued/paying unwrap up to that BSC block goes to needs_review and
+ *    needs an operator `release`.
+ * 3. The row is set to `paying` BEFORE sendtoaddress and the txid stored right after. A row found in `paying`
+ *    without txid is resolved only via the wallet: found -> paid, not found -> needs_review. Never resent.
+ * 4. A node error other than -6/-13/-14 (e.g. -4: in the 0.14 code line the tx may already be in the wallet when the
+ *    mempool rejects it) is checked against the wallet again. Only when no tx exists does it count as a failed
+ *    attempt; after MAX_ATTEMPTS the row goes to `held` and the queue moves on.
+ *
+ * The wallet index is incremental: one full pass at start (and after restore-guard), then only the entries newer
+ * than the newest one already indexed (listtransactions pages from the newest entry backwards).
  */
 export class PayoutWorker {
+  private sends: WalletSend[] = [];
+  private newestKey: string | null = null;
+  private indexed = false;
+
   constructor(private rpc: PepRpc, private db: PepDb, private cfg: PayoutConfig) {}
 
-  /** comment -> txid of every wallet send carrying a payout comment (paged through the whole history). */
-  async walletPayouts(): Promise<Map<string, string>> {
-    const out = new Map<string, string>();
+  private static key(t: { txid?: string; category: string; address?: string; amount: number; comment?: string }): string {
+    return `${t.txid}|${t.category}|${t.address ?? ""}|${t.amount}|${t.comment ?? ""}`;
+  }
+
+  /** Bring the in-memory index of wallet sends up to date; returns the number of listtransactions calls. */
+  async refreshIndex(): Promise<number> {
+    if (this.db.getKv("wallet_full_scan") === "1") {
+      this.indexed = false;
+      this.db.setKv("wallet_full_scan", "");
+    }
     const page = 500;
+    const fresh: WalletSend[] = [];
+    let newest: string | null = null;
+    let calls = 0;
+    let reachedMarker = false;
     for (let skip = 0; ; skip += page) {
       const txs = await this.rpc.listTransactions(page, skip);
-      for (const t of txs) {
-        if (t.category === "send" && t.txid && t.comment?.startsWith("wpep-unwrap-")) out.set(t.comment, t.txid);
+      calls++;
+      // each page comes oldest-first; walk it newest-first
+      for (let i = txs.length - 1; i >= 0; i--) {
+        const t = txs[i];
+        const k = PayoutWorker.key(t);
+        if (newest === null) newest = k;
+        if (this.indexed && k === this.newestKey) {
+          reachedMarker = true;
+          break;
+        }
+        if (t.category === "send" && t.txid) {
+          fresh.push({
+            txid: t.txid,
+            address: t.address ?? "",
+            units: pepToUnits(Math.abs(t.amount)),
+            comment: t.comment ?? "",
+            confirmations: t.confirmations ?? 0,
+            time: t.time ?? 0,
+          });
+        }
       }
-      if (txs.length < page) break;
+      if (reachedMarker || txs.length < page) break;
     }
+    if (this.indexed && !reachedMarker && this.newestKey !== null) {
+      // marker vanished (wallet replaced or restored): rebuild from scratch, never trust a partial index
+      this.indexed = false;
+      this.newestKey = null;
+      return calls + (await this.refreshIndex());
+    }
+    this.sends = this.indexed ? [...this.sends, ...fresh] : fresh;
+    if (newest !== null) this.newestKey = newest;
+    this.indexed = true;
+    return calls;
+  }
+
+  /** comment -> txid of every wallet send carrying a payout comment. */
+  async walletPayouts(): Promise<Map<string, string>> {
+    await this.refreshIndex();
+    const out = new Map<string, string>();
+    for (const t of this.sends) if (t.comment.startsWith("wpep-unwrap-")) out.set(t.comment, t.txid);
     return out;
+  }
+
+  /** Wallet payment of unwrap `u`: by comment first, else by address + amount (layer 2). */
+  private findPayment(u: UnwrapRow, open: UnwrapRow[]): { send: WalletSend; how: "comment" | "address_amount" } | "ambiguous" | null {
+    const byComment = this.sends.find((t) => t.comment === payoutComment(u.id));
+    if (byComment) return { send: byComment, how: "comment" };
+    const maxFee = this.cfg.maxNetworkFeeUnits ?? 100_000_000n;
+    const window = this.cfg.matchWindowSeconds ?? 7 * 24 * 3600;
+    const since = Math.floor(Date.parse(u.created_at) / 1000) - window;
+    const fits = (t: WalletSend, x: UnwrapRow) => {
+      const n = BigInt(x.amount_units);
+      return t.address === x.pep_address && t.units <= n && t.units >= n - maxFee;
+    };
+    const used = this.db.assignedPepTxids();
+    const candidates = this.sends.filter(
+      (t) => fits(t, u) && t.time >= since && !used.has(t.txid) && !t.comment.startsWith("wpep-unwrap-"),
+    );
+    if (!candidates.length) return null;
+    const rivals = open.filter((x) => x.id !== u.id && candidates.some((t) => fits(t, x)));
+    if (candidates.length > 1 || rivals.length) return "ambiguous";
+    return { send: candidates[0], how: "address_amount" };
+  }
+
+  /** Apply a found payment to the row. */
+  private settle(u: UnwrapRow, found: { send: WalletSend; how: "comment" | "address_amount" }, context: string): "paid" | "review" {
+    if (found.send.confirmations < 0) {
+      this.db.setUnwrapStatus(u.id, "needs_review", {
+        pepTxid: found.send.txid,
+        error: `payout tx ${found.send.txid} is conflicted (confirmations ${found.send.confirmations}); check before any resend`,
+      });
+      return "review";
+    }
+    if (found.how === "address_amount") {
+      this.db.audit("matched_by_address_amount", { id: u.id, pepTxid: found.send.txid, address: found.send.address, units: found.send.units.toString(), context });
+    } else {
+      this.db.audit(context, { id: u.id, pepTxid: found.send.txid });
+    }
+    this.db.setUnwrapStatus(u.id, "paid", { pepTxid: found.send.txid });
+    return "paid";
   }
 
   /** Resolve `paying` rows left by a crash. Runs every cycle (also while halted or disabled: it never sends). */
   async recover(): Promise<{ recovered: number; needsReview: number }> {
     const stuck = this.db.unwrapsByStatus("paying");
     if (!stuck.length) return { recovered: 0, needsReview: 0 };
-    const sent = await this.walletPayouts();
+    await this.refreshIndex();
     let recovered = 0;
     let needsReview = 0;
     for (const u of stuck) {
-      const txid = u.pep_txid ?? sent.get(payoutComment(u.id));
-      if (txid) {
-        this.db.setUnwrapStatus(u.id, "paid", { pepTxid: txid });
+      if (u.pep_txid) {
+        this.db.setUnwrapStatus(u.id, "paid", { pepTxid: u.pep_txid });
         recovered++;
+        continue;
+      }
+      const found = this.findPayment(u, stuck);
+      if (found && found !== "ambiguous") {
+        if (this.settle(u, found, "payout_recovered") === "paid") recovered++;
+        else needsReview++;
       } else {
-        this.db.setUnwrapStatus(u.id, "needs_review", { error: "crashed between paying and txid; no wallet tx with our comment" });
+        this.db.setUnwrapStatus(u.id, "needs_review", {
+          error: found === "ambiguous" ? "crashed while paying; several wallet sends fit, check by hand" : "crashed between paying and txid; no matching wallet send",
+        });
         needsReview++;
       }
     }
     return { recovered, needsReview };
+  }
+
+  /** Paid rows of the last 24 h whose tx is unconfirmed, conflicted or unknown 30 min after paying (alert). */
+  async checkPaidConfirmations(now = new Date()): Promise<number[]> {
+    const bad: number[] = [];
+    const from = new Date(now.getTime() - 24 * 3600_000).toISOString();
+    const until = new Date(now.getTime() - 30 * 60_000).toISOString();
+    for (const u of this.db.paidBetween(from, until)) {
+      if (!u.pep_txid) continue;
+      const tx = await this.rpc.getTransaction(u.pep_txid).catch(() => undefined);
+      if (tx === undefined) continue; // node unreachable: no verdict this cycle
+      if (tx === null || tx.confirmations <= 0) bad.push(u.id);
+    }
+    this.db.setKv("paid_unconfirmed", bad.join(","));
+    return bad;
+  }
+
+  /** Restore guard: rows of BSC blocks up to `restore_guard_block` are not paid without an operator release. */
+  private guarded(u: UnwrapRow): boolean {
+    const g = this.db.getKv("restore_guard_block");
+    return !!g && u.bsc_block <= Number(g) && this.db.getKv(`released:${u.id}`) !== "1";
   }
 
   async run(now = new Date()): Promise<PayoutResult> {
@@ -84,6 +225,7 @@ export class PayoutWorker {
     const r = await this.recover();
     res.recovered = r.recovered;
     res.needsReview = r.needsReview;
+    await this.checkPaidConfirmations(now).catch(() => undefined);
     if (!this.cfg.enabled || this.db.haltState().active) return res;
 
     const queue = this.db.unwrapsByStatus("queued");
@@ -91,17 +233,26 @@ export class PayoutWorker {
       this.db.setKv("payout_waiting_funds", "");
       return res;
     }
-    const sent = await this.walletPayouts();
+    await this.refreshIndex();
     let balance = pepToUnits(await this.rpc.getBalance(1));
     const since = new Date(now.getTime() - 24 * 3600 * 1000).toISOString();
 
     for (const u of queue) {
       if (this.db.haltState().active) break;
-      const already = sent.get(payoutComment(u.id));
-      if (already) {
-        this.db.audit("payout_already_in_wallet", { id: u.id, pepTxid: already });
-        this.db.setUnwrapStatus(u.id, "paid", { pepTxid: already });
-        res.recovered++;
+      if (this.guarded(u)) {
+        this.db.setUnwrapStatus(u.id, "needs_review", { error: "restore guard: BSC block at or below the restore point, reconcile and release by hand" });
+        res.needsReview++;
+        continue;
+      }
+      const found = this.findPayment(u, queue);
+      if (found === "ambiguous") {
+        this.db.setUnwrapStatus(u.id, "needs_review", { error: "a wallet send to this address and amount exists but could belong to another unwrap" });
+        res.needsReview++;
+        continue;
+      }
+      if (found) {
+        if (this.settle(u, found, "payout_already_in_wallet") === "paid") res.recovered++;
+        else res.needsReview++;
         continue;
       }
       const amount = BigInt(u.amount_units);
@@ -174,17 +325,17 @@ export class PayoutWorker {
         return e.code === -6 ? "funds" : "stop";
       }
       // -4 and anything else: a tx may sit in the wallet although the RPC failed -> look before retrying
-      let txid: string | undefined;
+      let send: WalletSend | undefined;
       try {
-        txid = (await this.walletPayouts()).get(payoutComment(u.id));
+        await this.refreshIndex();
+        send = this.sends.find((t) => t.comment === payoutComment(u.id));
       } catch {
         this.db.setUnwrapStatus(u.id, "needs_review", { error: `send failed (${msg}); wallet check failed too` });
         return "review";
       }
-      if (txid) {
-        this.db.audit("payout_error_but_sent", { id: u.id, pepTxid: txid, error: msg });
-        this.db.setUnwrapStatus(u.id, "paid", { pepTxid: txid });
-        return "paid";
+      if (send) {
+        this.db.audit("payout_error_but_sent", { id: u.id, pepTxid: send.txid, error: msg });
+        return this.settle(u, { send, how: "comment" }, "payout_error_but_sent");
       }
       const attempts = (u.attempts ?? 0) + 1;
       if (attempts >= MAX_ATTEMPTS) {

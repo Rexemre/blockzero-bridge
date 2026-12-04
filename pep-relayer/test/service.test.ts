@@ -70,6 +70,7 @@ class FakeNode implements PepRpc {
   async keypoolRefill() {}
   async importAddress() {}
   async listUnspent() { return [{ address: P2SH, amount: 7, spendable: false, confirmations: 10 }]; }
+  async listUnspentAll() { return []; }
 }
 
 class FakeChain implements BscChain {

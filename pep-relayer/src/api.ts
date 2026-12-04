@@ -14,6 +14,16 @@ export interface ApiOptions {
   cacheMs?: number;
 }
 
+/** Rate-limit bucket: IPv4 as is, IPv6 bundled to its /64 (one end user usually owns a whole /64). */
+export function ipBucket(ip: string): string {
+  if (!ip.includes(":")) return ip;
+  const [head, tail = ""] = ip.toLowerCase().split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const full = ip.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
+  return full.slice(0, 4).map((x) => (x || "0").replace(/^0+(?=.)/, "")).join(":") + "::/64";
+}
+
 /** Client IP: the socket peer, or the X-Forwarded-For hop added by Caddy when the peer is the local proxy. */
 export function clientIp(req: IncomingMessage): string {
   const peer = (req.socket.remoteAddress ?? "").replace(/^::ffff:/, "");
@@ -126,6 +136,8 @@ export function createApi(relayer: Relayer, o: ApiOptions): Server {
       held: u.held ?? 0,
       invalid: u.invalid ?? 0,
       pauseNeeded: db.getKv("pause_needed") === "1",
+      /** ids of payouts still unconfirmed / conflicted 30 min after paying (last 24 h) */
+      paidUnconfirmed: db.getKv("paid_unconfirmed") || null,
     };
   }
 
@@ -140,6 +152,8 @@ export function createApi(relayer: Relayer, o: ApiOptions): Server {
       totalSupplyUnits: r.totalSupplyUnits.toString(),
       openUnwrapUnits: r.openUnwrapUnits.toString(),
       openVoucherUnits: r.openVoucherUnits.toString(),
+      reviewDepositUnits: r.reviewDepositUnits.toString(),
+      bufferUnits: r.bufferUnits.toString(),
       liabilitiesUnits: r.liabilitiesUnits.toString(),
       backed: reserveUnits >= r.liabilitiesUnits,
       surplusUnits: (reserveUnits - r.liabilitiesUnits).toString(),
@@ -147,7 +161,9 @@ export function createApi(relayer: Relayer, o: ApiOptions): Server {
       reserveNote:
         "Custodial: the PEP backing wPEP is held by Block Zero (node hot wallet + 2-of-3 multisig cold reserve). " +
         "Reserve counts confirmed PEP only; liabilities = wPEP totalSupply (read live on BSC) + PEP owed for burned, " +
-        "not yet paid unwraps + PEP received but not minted yet (confirmed deposits and unclaimed vouchers).",
+        "not yet paid unwraps + PEP received but not minted yet (confirmed deposits, unclaimed vouchers, and deposits " +
+        "under manual review: orphan, over cap, below minimum). bufferUnits = operator's own PEP (label reserve-buffer), " +
+        "part of the hot reserve, it absorbs network fees of sweeps and refills.",
     };
   }
 
@@ -241,7 +257,7 @@ export function createApi(relayer: Relayer, o: ApiOptions): Server {
           return send(res, 403, { error: db.haltState().active ? "halted" : "deposits_disabled" }, origin);
         }
         try {
-          const pepAddress = await relayer.depositAddress(evm, new Date(), clientIp(req));
+          const pepAddress = await relayer.depositAddress(evm, new Date(), ipBucket(clientIp(req)));
           return send(res, 200, {
             pepAddress,
             evm: evm.toLowerCase(),

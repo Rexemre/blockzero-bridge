@@ -61,6 +61,14 @@ class Node {
   async listUnspent() {
     return [];
   }
+  unspentAll: any[] = [];
+  async listUnspentAll() {
+    return this.unspentAll;
+  }
+  txs = new Map<string, any>();
+  async getTransaction(txid: string) {
+    return this.txs.has(txid) ? this.txs.get(txid) : null;
+  }
 }
 
 const cfg = { enabled: true, maxUnits: 1000n * PEP, dailyUnits: 100_000n * PEP, walletPassphrase: "", unlockSeconds: 5 };
@@ -134,7 +142,7 @@ test("M2: reserve proof counts open unwraps and unminted deposits as liabilities
   const db = new PepDb(":memory:");
   const node = new Node();
   node.balance = 90;
-  const chain = { totalSupply: async () => 80n * PEP };
+  const chain = { totalSupply: async () => 80n * PEP, isClaimed: async () => false };
   const r = relayerFor(node, db, chain);
   ins(db, 0, 10n * PEP); // burned, not paid yet
   db.insertDeposit({ txid: "11".repeat(32), vout: 0, pep_address: pepAddr(99), evm_address: "0x" + "2".repeat(40), amount_units: (5n * PEP).toString(), confirmations: 60, status: "voucher_signed", wrap_id: "0x" + "33".repeat(32) });

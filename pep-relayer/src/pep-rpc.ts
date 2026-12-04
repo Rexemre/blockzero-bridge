@@ -33,6 +33,9 @@ export interface ListTx {
   address?: string;
   comment?: string;
   confirmations?: number;
+  /** wallet receive time (unix seconds) */
+  time?: number;
+  fee?: number;
 }
 
 export interface PepRpc {
@@ -56,6 +59,8 @@ export interface PepRpc {
   importAddress(address: string, label: string, rescan: boolean): Promise<void>;
   /** Watch-only UTXOs of the cold reserve addresses (listunspent with include watch-only). */
   listUnspent(minconf: number, addresses: string[]): Promise<{ address: string; amount: number; spendable: boolean; confirmations: number }[]>;
+  /** All wallet UTXOs incl. the 1.14 "account" (label) field; used for the operator buffer (label reserve-buffer*). */
+  listUnspentAll(minconf: number): Promise<{ address?: string; account?: string; amount: number; confirmations: number }[]>;
 }
 
 export class RpcError extends Error {
@@ -120,6 +125,9 @@ export class HttpPepRpc implements PepRpc {
   async importAddress(address: string, label: string, rescan: boolean) { await this.call("importaddress", [address, label, rescan]); }
   listUnspent(minconf: number, addresses: string[]) {
     return this.call<any[]>("listunspent", [minconf, 9_999_999, addresses]);
+  }
+  listUnspentAll(minconf: number) {
+    return this.call<any[]>("listunspent", [minconf, 9_999_999]);
   }
 }
 

@@ -169,7 +169,7 @@ export class Relayer {
    * Reserve proof. Liabilities = wPEP totalSupply + PEP owed for burned but unpaid unwraps + PEP received for users
    * but not minted yet (confirmed deposits and unclaimed vouchers, gross: the claim mints amount incl. fee).
    */
-  async reserve(): Promise<{ hotUnits: bigint; coldUnits: bigint; totalSupplyUnits: bigint; openUnwrapUnits: bigint; openVoucherUnits: bigint; liabilitiesUnits: bigint }> {
+  async reserve(): Promise<{ hotUnits: bigint; coldUnits: bigint; totalSupplyUnits: bigint; openUnwrapUnits: bigint; openVoucherUnits: bigint; reviewDepositUnits: bigint; bufferUnits: bigint; liabilitiesUnits: bigint }> {
     const hotUnits = pepToUnits(await this.rpc.getBalance(1));
     let coldUnits = 0n;
     if (this.o.coldAddresses.length) {
@@ -177,8 +177,29 @@ export class Relayer {
     }
     const totalSupplyUnits = await this.chain.totalSupply();
     const openUnwrapUnits = this.db.sumUnwraps(["queued", "paying", "held", "needs_review", "invalid"]);
-    const openVoucherUnits = this.db.sumDeposits("voucher_signed") + this.db.sumDeposits("confirmed");
-    return { hotUnits, coldUnits, totalSupplyUnits, openUnwrapUnits, openVoucherUnits, liabilitiesUnits: totalSupplyUnits + openUnwrapUnits + openVoucherUnits };
+    // a voucher claimed on BSC but not yet marked by the scanner is already in totalSupply: do not count it twice
+    let openVoucherUnits = this.db.sumDeposits("confirmed");
+    for (const d of this.db.depositsByStatus("voucher_signed")) {
+      const claimed = d.wrap_id ? await this.claimedCached(d.wrap_id as `0x${string}`) : false;
+      if (!claimed) openVoucherUnits += BigInt(d.amount_units);
+    }
+    // deposits under manual review still belong to their senders until resolved
+    const reviewDepositUnits = this.db.sumDeposits("orphan") + this.db.sumDeposits("over_cap") + this.db.sumDeposits("below_min");
+    let bufferUnits = 0n;
+    for (const u of await this.rpc.listUnspentAll(1)) if ((u.account ?? "").startsWith("reserve-buffer")) bufferUnits += pepToUnits(u.amount);
+    return {
+      hotUnits, coldUnits, totalSupplyUnits, openUnwrapUnits, openVoucherUnits, reviewDepositUnits, bufferUnits,
+      liabilitiesUnits: totalSupplyUnits + openUnwrapUnits + openVoucherUnits + reviewDepositUnits,
+    };
+  }
+
+  private claimedSeen = new Set<string>();
+  /** claimed(wrapId) on BSC; a true answer is final and remembered. */
+  private async claimedCached(wrapId: `0x${string}`): Promise<boolean> {
+    if (this.claimedSeen.has(wrapId)) return true;
+    const c = await this.chain.isClaimed(wrapId);
+    if (c) this.claimedSeen.add(wrapId);
+    return c;
   }
 }
 

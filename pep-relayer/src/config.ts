@@ -85,6 +85,10 @@ export const config = {
     maxUnits: big("PEP_PAYOUT_MAX_UNITS", 10_000n * PEP),
     /** Rolling 24 h payout ceiling; beyond it unwraps are held. */
     dailyUnits: big("PEP_PAYOUT_DAILY_UNITS", 50_000n * PEP),
+    /** Highest PEP network fee one payout can carry: tolerance of the address+amount payment match. */
+    maxNetworkFeeUnits: big("PEP_PAYOUT_MAX_FEE_UNITS", 1n * PEP),
+    /** Wallet sends up to this many hours before an unwrap row was created still count as its payment. */
+    matchWindowSeconds: num("PEP_PAYOUT_MATCH_WINDOW_H", 168) * 3600,
   },
   api: {
     host: process.env.PEP_API_HOST ?? "127.0.0.1",

@@ -27,33 +27,36 @@ Dienst `wpep-relayer` (`pep-relayer/`, systemd `deploy/pep/wpep-relayer.service`
               "dailyMintCapUnits": "5000000000000", "minUnwrapUnits": "1000000000" },
   "counts": { "deposits": { "seen": 1 }, "unwraps": { "paid": 3 } },
   "alerts": { "queuedOver1h": 0, "unwrapGap": null, "payoutWaitingFunds": null, "needsReview": 0, "held": 0,
-              "invalid": 0, "pauseNeeded": false },
+              "invalid": 0, "pauseNeeded": false, "paidUnconfirmed": null },
   "lastCycle": "…", "ts": "…" }
 ```
 `alerts` wertet `deploy/pep/pep-health.py` aus (needs_review, Lücke, pause_needed, queued > 1 h bei aktiven
-Auszahlungen → crit; held, invalid, zu wenig Hot-Saldo → warn). `/status` und `/reserve` sind 15 s gecacht
+Auszahlungen → crit; `paidUnconfirmed` = ids bezahlter Unwraps, deren Tx 30 min nach dem Senden noch unbestätigt,
+konfliktiert oder unbekannt ist → crit; held, invalid, zu wenig Hot-Saldo → warn). `/status` und `/reserve` sind 15 s gecacht
 (jeder Aufruf fragt sonst Knoten und BSC-RPCs ab).
 `feeBps`/Grenzen werden je Durchlauf aus den Verträgen gelesen (`null`, solange BSC noch nie gelesen wurde).
 
 `GET /api/pep/reserve` – öffentlicher Reserve-Nachweis
 ```json
 { "ts": "…", "hotUnits": "0", "coldUnits": "0", "reserveUnits": "0", "totalSupplyUnits": "0",
-  "openUnwrapUnits": "0", "openVoucherUnits": "0", "liabilitiesUnits": "0",
+  "openUnwrapUnits": "0", "openVoucherUnits": "0", "reviewDepositUnits": "0", "bufferUnits": "0", "liabilitiesUnits": "0",
   "backed": true, "surplusUnits": "0", "coldAddresses": ["9…"], "reserveNote": "Custodial: …" }
 ```
 Hot = bestätigter Saldo der Knoten-Wallet (`getbalance "*" 1`), kalt = watch-only UTXOs der `PEP_COLD_ADDRESSES`,
 `totalSupply` live vom wPEP-Vertrag. Gebühren-wPEP sind Teil der Menge und gedeckt.
 **Verbindlichkeiten** = `totalSupply` + offene Unwraps (wPEP schon verbrannt, PEP noch nicht bezahlt: queued, paying,
-held, needs_review, invalid) + empfangene, noch nicht geprägte Einzahlungen (confirmed, voucher_signed; brutto).
-`backed = reserve ≥ liabilities`, `surplus = reserve − liabilities`. Während eines Claims zählt der Betrag kurz doppelt
-(Menge schon gestiegen, Einzahlung noch `voucher_signed` bis zum nächsten Scan): darum meldet pep-health ein Defizit
-erst im zweiten Lauf in Folge als crit.
+held, needs_review, invalid) + empfangene, noch nicht geprägte Einzahlungen (confirmed, voucher_signed; brutto;
+`voucher_signed` nur, wenn `claimed(wrapId)` on-chain noch false ist, damit ein gerade eingelöster Gutschein nicht doppelt
+zählt) + Einzahlungen unter Prüfung (`reviewDepositUnits`: orphan, over_cap, below_min).
+`backed = reserve ≥ liabilities`, `surplus = reserve − liabilities`. `bufferUnits` = eigene PEP des Betreibers
+(Label `reserve-buffer*`, Teil von `hotUnits`), deckt Netzgebühren von Sweep/Nachfüllen (siehe BETRIEB.md).
+pep-health meldet ein Defizit erst im zweiten Lauf in Folge als crit (Sweep unterwegs).
 
 `POST /api/pep/deposit-address` Body `{"evm":"0x…"}` →
 `{ "pepAddress": "P…", "evm": "0x…(klein)", "confirmations": 60, "minDepositUnits": "…", "maxClaimUnits": "…" }`.
 Eine Adresse je EVM-Adresse (wiederverwendet). Fehler: `400 invalid_evm_address`, `403 deposits_disabled`
 (Preview/aus), `403 halted`, `403 origin_not_allowed` (fremde Herkunft), `429 rate_limited`
-(`PEP_NEW_ADDRESSES_PER_HOUR` für alle zusammen, `PEP_NEW_ADDRESSES_PER_IP_HOUR` je Client-IP, Standard 5).
+(`PEP_NEW_ADDRESSES_PER_HOUR` für alle zusammen, `PEP_NEW_ADDRESSES_PER_IP_HOUR` je Client-IP, Standard 5; IPv6 je /64).
 Vergabe ist serialisiert (Prüfung + `getnewaddress` + Eintrag als Einheit), parallele Anfragen umgehen die Grenzen
 nicht. Client-IP: Socket-Partner, `X-Forwarded-For` (letzter Eintrag) nur, wenn der Partner der lokale Caddy ist.
 
