@@ -7,8 +7,8 @@ Zweig `feature/wpep` von `Rexemre/blockzero-bridge`.
 ## Stufe 1: Knoten + Grundbau (04.12.2026, Task 20261204-134241-dbcd) — erledigt
 - Pepecoin Core v1.1.0 auf dem mailcow-VPS (systemd `pepecoind`, SHA-256 geprüft, `deploy/pep/`), synchronisiert;
   Messung 04.12. ~13:15: Kopfzeilen 1 320 567, Blöcke 154 079, ~100 000 Blöcke/min bei frühen (leeren) Blöcken.
-- Verträge `contracts/pep/` + Tests `test/pep/` (`npx hardhat --config hardhat.pep.config.ts test`: 10 grün).
-- Relayer-Kern `pep-relayer/` (`npm test`: 8 grün), `scripts/node-check.ts` gegen den echten Knoten: Adressregeln
+- Verträge `contracts/pep/` + Tests `test/pep/` (`npx hardhat --config hardhat.pep.config.ts test`: 11 grün, inkl. Gebühr 0,8 %).
+- Relayer-Kern `pep-relayer/` (`npm test`: 9 grün), `scripts/node-check.ts` gegen den echten Knoten: Adressregeln
   stimmen mit `validateaddress` überein, `listsinceblock` läuft.
 - Architektur: `docs/pep/ARCHITEKTUR.md`.
 
@@ -45,3 +45,11 @@ Zweig `feature/wpep` von `Rexemre/blockzero-bridge`.
 ## Restzeit
 Stufen 2-4 zusammen etwa 9-12 Arbeitstage, also 2-3 Wochen Kalenderzeit mit Prüfschleifen; Stufe 5 hängt an Marlons
 Freigaben. Gamehub-Anbindung zusätzlich 3-5 Tage.
+
+## Nachträge
+- 04.12.2026 13:56 Marlon: Gebühr 0,8 % auf Wrap und Unwrap zusätzlich zu den Netzkosten → in `BridgeFee.sol`
+  eingebaut (siehe Architektur, Abschnitt Gebühr), Tests decken Brutto/Netto/Treasury und die 3-%-Obergrenze ab.
+- Unabhängiger Prüf-Agent 04.12.: führende «1» wurde als Adresse akzeptiert (behoben, on-chain und Relayer),
+  Reorg zurück in den Mempool (behoben), Gutschein-Gültigkeit 30 Tage → 72 h, Fensterzähler ehrlich dokumentiert,
+  Float-Grenze bei Beträgen über 90 Mio. PEP (wirft jetzt). Offen für Stufe 3: `reorg_after_voucher` pausiert
+  PepWrapClaim automatisch; «seen»-Einzahlungen, die aus dem Mempool fallen, per `gettransaction` nachprüfen.

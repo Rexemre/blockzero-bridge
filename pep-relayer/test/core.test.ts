@@ -27,7 +27,7 @@ test("address validation matches the on-chain rule", () => {
   assert.equal(isValidPepAddress(ADDR.testnet), false);
   assert.equal(isValidPepAddress(ADDR.testnet, "test"), true);
   for (const bad of [ADDR.bitcoin, ADDR.dogecoin, "", ADDR.p2pkh.slice(0, -1) + "j", ADDR.p2pkh.replace("Cii", "C11"),
-    ADDR.p2pkh.replace("c", "l"), ADDR.p2pkh + "1", ADDR.p2pkh.slice(0, 20)]) {
+    ADDR.p2pkh.replace("c", "l"), ADDR.p2pkh + "1", ADDR.p2pkh.slice(0, 20), "1PYZwHhaL8w15Wc9dmjWjcVjhD4roNXzhCJ", "1" + ADDR.p2pkh]) {
     assert.equal(isValidPepAddress(bad), false, bad);
   }
   assert.equal(decodeBase58Check25(ADDR.p2pkh)?.version, 56);
@@ -48,6 +48,8 @@ test("pepToUnits has no float drift", () => {
   assert.equal(pepToUnits(0.1 + 0.2), 30_000_000n);
   assert.equal(pepToUnits(12345.67891234), 1_234_567_891_234n);
   assert.equal(pepToUnits(1e-8), 1n);
+  assert.throws(() => pepToUnits(-1));
+  assert.throws(() => pepToUnits(1e9));
 });
 
 class FakeRpc implements Partial<PepRpc> {
@@ -96,7 +98,7 @@ test("reorg before voucher marks reorged; reorg after voucher is flagged", async
   const { db, rpc, w } = setup();
   rpc.txs = [tx({ confirmations: 2 }), tx({ txid: "bb".repeat(32), confirmations: 61 })];
   await w.poll();
-  const issuer = new VoucherIssuer(db, SIGNER, { chainId: 97, claimContract: CLAIM, validitySeconds: 3600, minDepositUnits: 10n * PEP });
+  const issuer = new VoucherIssuer(db, SIGNER, { chainId: 97, claimContract: CLAIM, validitySeconds: 3600, minDepositUnits: 10n * PEP, confirmations: 60 });
   assert.equal(await issuer.issue(1_900_000_000), 1);
   assert.equal(db.getDeposit("bb".repeat(32), 0)?.status, "voucher_signed");
   assert.equal(db.vouchersFor("0x70997970C51812dc3A010C7d01b50e0d17dc79C8").length, 1);
@@ -106,6 +108,22 @@ test("reorg before voucher marks reorged; reorg after voucher is flagged", async
   assert.equal(r.reorged, 1);
   assert.deepEqual(r.reorgAfterVoucher, [`${"bb".repeat(32)}:0`]);
   assert.equal(db.getDeposit("aa".repeat(32), 0)?.status, "reorged");
+});
+
+test("reorg back to the mempool demotes confirmed -> seen and alarms after a voucher", async () => {
+  const { db, rpc, w } = setup();
+  rpc.txs = [tx({ confirmations: 61 }), tx({ txid: "bb".repeat(32), confirmations: 61 })];
+  await w.poll();
+  const issuer = new VoucherIssuer(db, SIGNER, { chainId: 97, claimContract: CLAIM, validitySeconds: 3600, minDepositUnits: 10n * PEP, confirmations: 60 });
+  db.updateDeposit("aa".repeat(32), 0, 61, "seen"); // only bb gets a voucher
+  assert.equal(await issuer.issue(), 1);
+  db.updateDeposit("aa".repeat(32), 0, 61, "confirmed");
+  rpc.txs = [tx({ confirmations: 0 }), tx({ txid: "bb".repeat(32), confirmations: 0 })];
+  const r = await w.poll();
+  assert.equal(db.getDeposit("aa".repeat(32), 0)?.status, "seen");
+  assert.equal(r.reorged, 1);
+  assert.deepEqual(r.reorgAfterVoucher, [`${"bb".repeat(32)}:0`]);
+  assert.equal(await issuer.issue(), 0);
 });
 
 test("unknown address -> orphan, over cap -> over_cap, reserve top-up ignored, sends ignored", async () => {
@@ -122,7 +140,7 @@ test("unknown address -> orphan, over cap -> over_cap, reserve top-up ignored, s
   assert.equal(db.getDeposit("dd".repeat(32), 0)?.status, "over_cap");
   assert.equal(db.getDeposit("ee".repeat(32), 0), undefined);
   assert.equal(db.getDeposit("ff".repeat(32), 0), undefined);
-  const issuer = new VoucherIssuer(db, SIGNER, { chainId: 97, claimContract: CLAIM, validitySeconds: 3600, minDepositUnits: 10n * PEP });
+  const issuer = new VoucherIssuer(db, SIGNER, { chainId: 97, claimContract: CLAIM, validitySeconds: 3600, minDepositUnits: 10n * PEP, confirmations: 60 });
   assert.equal(await issuer.issue(), 0);
 });
 

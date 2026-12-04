@@ -3,6 +3,7 @@ import { ethers } from "hardhat";
 import { time } from "@nomicfoundation/hardhat-network-helpers";
 
 const PEP = 10n ** 8n;
+const FEE_BPS = 80; // 0.8 % (Marlon 04.12.2026)
 // Shared vector with pep-relayer/test/voucher.test.ts
 const VECTOR_TXID = "0x" + "11".repeat(32);
 const VECTOR_VOUT = 1;
@@ -17,16 +18,17 @@ const ADDR = {
 };
 
 async function deploy() {
-  const [admin, pauser, signer, alice, bob] = await ethers.getSigners();
+  const [admin, pauser, signer, alice, bob, treasury] = await ethers.getSigners();
   const wpep = await (await ethers.getContractFactory("WPEP")).deploy(admin.address, pauser.address);
   const claim = await (await ethers.getContractFactory("PepWrapClaim")).deploy(
     await wpep.getAddress(), signer.address, admin.address, pauser.address, 1000n * PEP, 5000n * PEP,
+    FEE_BPS, treasury.address,
   );
   const bridge = await (await ethers.getContractFactory("PepBridge")).deploy(
-    await wpep.getAddress(), admin.address, pauser.address, 56, 22, 10n * PEP,
+    await wpep.getAddress(), admin.address, pauser.address, 56, 22, 10n * PEP, FEE_BPS, treasury.address,
   );
   await wpep.connect(admin).grantRole(await wpep.MINTER_ROLE(), await claim.getAddress());
-  return { wpep, claim, bridge, admin, pauser, signer, alice, bob };
+  return { wpep, claim, bridge, admin, pauser, signer, alice, bob, treasury };
 }
 
 async function voucher(claim: any, signer: any, to: string, amount: bigint, txid: string, vout: number, deadline: number) {
@@ -72,13 +74,15 @@ describe("PepWrapClaim", () => {
     expect(expected).to.equal(VECTOR_WRAP_ID);
   });
 
-  it("mints once per deposit output with a valid voucher", async () => {
-    const { wpep, claim, signer, alice } = await deploy();
+  it("mints once per deposit output with a valid voucher, 0.8 % fee to treasury", async () => {
+    const { wpep, claim, signer, alice, treasury } = await deploy();
     const deadline = (await time.latest()) + 3600;
     const sig = await voucher(claim, signer, alice.address, 100n * PEP, VECTOR_TXID, 0, deadline);
     await expect(claim.connect(alice).claim(alice.address, 100n * PEP, VECTOR_TXID, 0, deadline, sig))
-      .to.emit(claim, "WrapClaimed");
-    expect(await wpep.balanceOf(alice.address)).to.equal(100n * PEP);
+      .to.emit(claim, "WrapClaimed").withArgs(await claim.wrapIdFor(VECTOR_TXID, 0), alice.address, 100n * PEP, 80_000_000n);
+    expect(await wpep.balanceOf(alice.address)).to.equal(100n * PEP - 80_000_000n); // 99.2 wPEP
+    expect(await wpep.balanceOf(treasury.address)).to.equal(80_000_000n); // 0.8 wPEP
+    expect(await wpep.totalSupply()).to.equal(100n * PEP); // still 1:1 with the 100 PEP deposit
     await expect(claim.connect(alice).claim(alice.address, 100n * PEP, VECTOR_TXID, 0, deadline, sig))
       .to.be.revertedWith("claimed");
   });
@@ -96,7 +100,7 @@ describe("PepWrapClaim", () => {
     await expect(claim.connect(alice).claim(alice.address, 5n * PEP, VECTOR_TXID, 2, deadline, sig)).to.be.revertedWith("expired");
   });
 
-  it("enforces per-claim max and the rolling 24 h cap", async () => {
+  it("enforces per-claim max and the fixed 24 h window cap", async () => {
     const { claim, signer, alice } = await deploy();
     const deadline = (await time.latest()) + 86400 * 3;
     const big = await voucher(claim, signer, alice.address, 1001n * PEP, VECTOR_TXID, 9, deadline);
@@ -136,6 +140,8 @@ describe("PepBridge", () => {
       ADDR.p2pkh.replace("c", "l"), // 'l' is not base58
       ADDR.p2pkh + "1", // too long for 25 bytes
       ADDR.p2pkh.slice(0, 20),
+      "1PYZwHhaL8w15Wc9dmjWjcVjhD4roNXzhCJ", // leading "1" = extra zero byte
+      "1" + ADDR.p2pkh,
     ];
     for (const a of bad) {
       expect(await bridge.isValidPepAddress(a), a).to.equal(false);
@@ -143,20 +149,35 @@ describe("PepBridge", () => {
   });
 
   it("burns wPEP and emits UnwrapRequested; rejects invalid address before burning", async () => {
-    const { wpep, claim, bridge, signer, alice } = await deploy();
+    const { wpep, claim, bridge, signer, alice, treasury } = await deploy();
     const deadline = (await time.latest()) + 3600;
     const sig = await voucher(claim, signer, alice.address, 50n * PEP, VECTOR_TXID, 30, deadline);
-    await claim.connect(alice).claim(alice.address, 50n * PEP, VECTOR_TXID, 30, deadline, sig);
+    await claim.connect(alice).claim(alice.address, 50n * PEP, VECTOR_TXID, 30, deadline, sig); // alice 49.6, treasury 0.4
     await wpep.connect(alice).approve(await bridge.getAddress(), 50n * PEP);
 
     await expect(bridge.connect(alice).unwrap(20n * PEP, ADDR.dogecoin)).to.be.revertedWith("invalid PEP address");
     await expect(bridge.connect(alice).unwrap(5n * PEP, ADDR.p2pkh)).to.be.revertedWith("below min");
     const tx = await bridge.connect(alice).unwrap(20n * PEP, ADDR.p2pkh);
-    await expect(tx).to.emit(bridge, "UnwrapRequested").withArgs(0, alice.address, 20n * PEP, ADDR.p2pkh);
+    // 20 wPEP gross: 0.16 fee to treasury, 19.84 burned and paid out as PEP
+    await expect(tx).to.emit(bridge, "UnwrapRequested").withArgs(0, alice.address, 20n * PEP - 16_000_000n, 16_000_000n, ADDR.p2pkh);
     console.log("      unwrap gas:", (await tx.wait())!.gasUsed.toString());
-    expect(await wpep.balanceOf(alice.address)).to.equal(30n * PEP);
-    expect(await wpep.totalSupply()).to.equal(30n * PEP);
+    expect(await wpep.balanceOf(alice.address)).to.equal(4960_000_000n - 20n * PEP);
+    expect(await wpep.balanceOf(treasury.address)).to.equal(40_000_000n + 16_000_000n);
+    expect(await wpep.totalSupply()).to.equal(50n * PEP - (20n * PEP - 16_000_000n)); // only the net payout is burned
     expect(await bridge.nextUnwrapId()).to.equal(1);
+  });
+});
+
+describe("Bridge fee", () => {
+  it("is capped at 3 % and only the admin can change it", async () => {
+    const { claim, bridge, admin, alice, treasury } = await deploy();
+    expect(await claim.feeBps()).to.equal(80);
+    expect(await bridge.feeOf(1000n)).to.equal(8n);
+    expect(await bridge.feeOf(124n)).to.equal(0n); // rounds down in favour of the user
+    await expect(bridge.connect(alice).setFee(0, treasury.address)).to.be.revertedWithCustomError(bridge, "AccessControlUnauthorizedAccount");
+    await expect(claim.connect(admin).setFee(301, treasury.address)).to.be.revertedWith("fee too high");
+    await claim.connect(admin).setFee(0, treasury.address);
+    expect(await claim.feeOf(10n ** 10n)).to.equal(0n);
   });
 });
 

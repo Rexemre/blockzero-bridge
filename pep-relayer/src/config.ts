@@ -19,7 +19,7 @@ export const config = {
     /** EIP-712 voucher signer; never the admin/multisig key. */
     signerKey: (process.env.PEP_CLAIM_SIGNER_KEY ?? "") as `0x${string}` | "",
     maxClaimUnits: BigInt(process.env.PEP_MAX_CLAIM_UNITS ?? String(100_000n * 100_000_000n)),
-    voucherValiditySeconds: num("PEP_VOUCHER_VALIDITY_SECONDS", 30 * 86400),
+    voucherValiditySeconds: num("PEP_VOUCHER_VALIDITY_SECONDS", 72 * 3600),
   },
   minDepositUnits: BigInt(process.env.PEP_MIN_DEPOSIT_UNITS ?? String(10n * 100_000_000n)),
   dbPath: process.env.PEP_BRIDGE_DB_PATH ?? "data/wpep-bridge.db",

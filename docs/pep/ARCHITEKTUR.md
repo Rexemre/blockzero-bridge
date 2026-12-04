@@ -35,20 +35,35 @@ vermeiden (Name «Wrapped PEP (Pepecoin)», Logo/Text mit Pepecoin-Bezug, Hinwei
 **Zurück (wPEP → PEP):**
 1. `PepBridge.unwrap(amount, pepAddress)` prüft die Zieladresse vollständig on-chain (base58check: Versionsbyte 56/22 +
    doppeltes SHA-256). Tippfehler wie bei BLOZ-Unwrap 24 und 43 («1» statt «l») scheitern, bevor etwas verbrannt wird.
-   Gas ca. 107 000 (gemessen im Test).
-2. Burn per `burnFrom`, Ereignis `UnwrapRequested`. Relayer zahlt aus der Hot-Wallet (Stufe 3).
+   Gas ca. 118 000 inkl. Gebühr (gemessen im Test).
+2. Gebühr an `feeRecipient`, Rest per `burnFrom` verbrannt, Ereignis `UnwrapRequested(id, user, netto, gebuehr, adresse)`.
+   Relayer zahlt netto minus PEP-Netzgebühr aus der Hot-Wallet (Stufe 2/3).
 
 **Sonderfälle (nie automatisch zurückzahlen, sondern prüfen):** `orphan` (Zahlung an Wallet-Adresse ohne Zuordnung),
 `over_cap` (über `maxClaimAmount`), `reorged`, `reorg_after_voucher` (Alarm). Eigene Reserve-Auffüllungen nur an
 Adressen mit Label `reserve-…` (Lehre aus der Orphan-Falle 22.10.2026).
+
+## Gebühr (Marlon 04.12.2026)
+
+0,8 % (80 bps) auf Wrap und Unwrap, zusätzlich zu den reinen Netzkosten (BNB-Gas zahlt der Nutzer selbst, die
+PEP-Netzgebühr der Auszahlung wird vom Auszahlbetrag abgezogen). Umsetzung im gemeinsamen Vertragsteil `BridgeFee`:
+- Wrap: Gutschein lautet auf den Brutto-Einzahlbetrag; `claim` prägt brutto minus 0,8 % an den Nutzer und 0,8 % an
+  `feeRecipient`. Beispiel 100 PEP eingezahlt: 99,2 wPEP Nutzer, 0,8 wPEP Gebühr, Gesamtmenge 100 = Reserve 100.
+- Unwrap: von 20 wPEP gehen 0,16 wPEP an `feeRecipient`, 19,84 werden verbrannt und als PEP ausgezahlt.
+- Gebühr bleibt so immer 1:1 gedeckt (Reserve = totalSupply), die Einnahme ist on-chain sichtbar (Ereignisse
+  `WrapClaimed(..., fee)`, `UnwrapRequested(..., fee, ...)`). Abrundung zugunsten des Nutzers.
+- Änderung nur per Admin (= Timelock 48 h), harte Obergrenze 3 % im Vertrag. `feeRecipient` = Treasury-Safe.
+- Gilt die Gebühr zum Zeitpunkt des Einlösens (Timelock 48 h < Gutschein-Gültigkeit 72 h: eine Änderung ist vorher
+  öffentlich sichtbar).
 
 ## Sicherheitsarchitektur
 
 **BSC-Seite**
 - Admin aller drei Verträge = `TimelockController` (48 h), Vorschlagender/Ausführender = Safe-Multisig 2-von-3.
 - `WPEP`: Admin hat KEIN `MINTER_ROLE` (anders als wBLOZ). Einziger Minter = `PepWrapClaim`, vergeben per Timelock.
-- `PepWrapClaim`: Höchstbetrag je Gutschein + rollende 24-h-Prägegrenze. Ein gestohlener Signer-Schlüssel kann
-  höchstens die Tagesgrenze prägen; Signer-Wechsel nur per Timelock.
+- `PepWrapClaim`: Höchstbetrag je Gutschein + feste 24-h-Prägegrenze. Ein gestohlener Signer-Schlüssel kann rund um
+  einen Fensterwechsel bis zur doppelten Tagesgrenze prägen (Grenze darum auf die Hälfte des tragbaren Verlusts
+  setzen); Signer-Wechsel nur per Timelock.
 - Pausieren sofort (Safe + Ops-Schlüssel, `PAUSER_ROLE`), Entpausieren nur per Admin/Timelock.
 
 **PEP-Seite (Verwahrung)**

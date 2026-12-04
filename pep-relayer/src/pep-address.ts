@@ -17,6 +17,7 @@ function sha256(b: Uint8Array): Buffer {
 /** Decode a 25-byte base58check payload (version + hash160 + checksum); null if malformed. */
 export function decodeBase58Check25(s: string): { version: number; hash160: Buffer } | null {
   if (s.length < 26 || s.length > 35) return null;
+  if (s[0] === "1") return null; // leading zero byte would be dropped by the accumulator (same rule on-chain)
   let acc = 0n;
   for (const ch of s) {
     const d = ALPHABET.indexOf(ch);

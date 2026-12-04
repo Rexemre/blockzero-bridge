@@ -56,6 +56,9 @@ export class HttpPepRpc implements PepRpc {
 
 /** PEP amounts arrive as JSON floats; convert to integer base units without float drift. */
 export function pepToUnits(amount: number): bigint {
-  const [i, f = ""] = Math.abs(amount).toFixed(8).split(".");
+  if (!Number.isFinite(amount) || amount < 0) throw new Error(`invalid PEP amount ${amount}`);
+  // above 2^53 base units (~90M PEP) a JSON number is no longer exact
+  if (!Number.isSafeInteger(Math.round(amount * 1e8))) throw new Error(`PEP amount too large for exact parsing: ${amount}`);
+  const [i, f = ""] = amount.toFixed(8).split(".");
   return BigInt(i) * 100_000_000n + BigInt(f.padEnd(8, "0"));
 }

@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {WPEP} from "./WPEP.sol";
+import {BridgeFee} from "./BridgeFee.sol";
 
 /// @title PEP Bridge (BSC side)
 /// @notice Users burn wPEP here to request native PEP. The relayer watches UnwrapRequested and pays out from the
 ///         custodial hot wallet.
 /// @dev The destination is fully base58check-validated on-chain (version byte + double-SHA256 checksum), so a typo
 ///      (e.g. the "1" vs "l" mix-ups that hit BLOZ unwraps 24 and 43) reverts before anything is burned.
-contract PepBridge is AccessControl, Pausable, ReentrancyGuard {
+contract PepBridge is BridgeFee, Pausable, ReentrancyGuard {
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
 
     WPEP public immutable wPEP;
@@ -22,7 +22,8 @@ contract PepBridge is AccessControl, Pausable, ReentrancyGuard {
     uint256 public minUnwrapAmount;
     uint256 public nextUnwrapId;
 
-    event UnwrapRequested(uint256 indexed unwrapId, address indexed user, uint256 amount, string pepAddress);
+    /// @param amount net PEP to pay out (before the PEP network fee); fee went to feeRecipient as wPEP
+    event UnwrapRequested(uint256 indexed unwrapId, address indexed user, uint256 amount, uint256 fee, string pepAddress);
     event MinUnwrapChanged(uint256 amount);
 
     constructor(
@@ -31,7 +32,9 @@ contract PepBridge is AccessControl, Pausable, ReentrancyGuard {
         address pauser,
         uint8 p2pkhVersion,
         uint8 p2shVersion,
-        uint256 minUnwrap
+        uint256 minUnwrap,
+        uint16 feeBps_,
+        address feeRecipient_
     ) {
         require(wPEPToken != address(0) && admin != address(0) && pauser != address(0), "zero addr");
         wPEP = WPEP(wPEPToken);
@@ -40,6 +43,7 @@ contract PepBridge is AccessControl, Pausable, ReentrancyGuard {
         minUnwrapAmount = minUnwrap;
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
         _grantRole(PAUSER_ROLE, pauser);
+        _setFee(feeBps_, feeRecipient_);
     }
 
     /// @notice Burn wPEP (needs allowance) and request native PEP sent to `pepAddress`.
@@ -47,10 +51,12 @@ contract PepBridge is AccessControl, Pausable, ReentrancyGuard {
         require(amount > 0 && amount >= minUnwrapAmount, "below min");
         require(isValidPepAddress(pepAddress), "invalid PEP address");
 
-        wPEP.burnFrom(msg.sender, amount);
+        uint256 fee = feeOf(amount);
+        if (fee > 0) wPEP.transferFrom(msg.sender, feeRecipient, fee);
+        wPEP.burnFrom(msg.sender, amount - fee);
 
         uint256 id = nextUnwrapId++;
-        emit UnwrapRequested(id, msg.sender, amount, pepAddress);
+        emit UnwrapRequested(id, msg.sender, amount - fee, fee, pepAddress);
     }
 
     function setMinUnwrapAmount(uint256 amount) external onlyRole(DEFAULT_ADMIN_ROLE) {
@@ -70,6 +76,8 @@ contract PepBridge is AccessControl, Pausable, ReentrancyGuard {
     function isValidPepAddress(string calldata s) public view returns (bool) {
         bytes calldata b = bytes(s);
         if (b.length < 26 || b.length > 35) return false;
+        // A leading "1" encodes a zero byte that the accumulator would silently drop ("1" + valid address must fail).
+        if (b[0] == "1") return false;
 
         // 25 bytes = 200 bits fit into one uint256 accumulator.
         uint256 acc;

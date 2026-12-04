@@ -45,14 +45,19 @@ export class DepositWatcher {
       const existing = this.db.getDeposit(tx.txid, tx.vout);
       const conf = tx.confirmations;
 
+      if (existing && existing.status === "voucher_signed" && conf < this.cfg.confirmations) {
+        // deposit lost depth after the voucher was signed (reorg back to mempool or double spend): alarm, the
+        // health check pauses PepWrapClaim (stage 3)
+        this.db.audit("reorg_after_voucher", { txid: tx.txid, vout: tx.vout, wrapId: existing.wrap_id, confirmations: conf });
+        res.reorgAfterVoucher.push(`${tx.txid}:${tx.vout}`);
+        continue;
+      }
+
       if (conf < 0) {
         // conflicted / no longer in the best chain
         if (existing && (existing.status === "seen" || existing.status === "confirmed")) {
           this.db.updateDeposit(tx.txid, tx.vout, conf, "reorged");
           res.reorged++;
-        } else if (existing && existing.status === "voucher_signed") {
-          this.db.audit("reorg_after_voucher", { txid: tx.txid, vout: tx.vout, wrapId: existing.wrap_id });
-          res.reorgAfterVoucher.push(`${tx.txid}:${tx.vout}`);
         }
         continue;
       }
@@ -79,7 +84,11 @@ export class DepositWatcher {
         continue;
       }
 
-      if (existing.status === "seen" && conf >= this.cfg.confirmations) {
+      if (existing.status === "confirmed" && conf < this.cfg.confirmations) {
+        // reorged back into the mempool / shallower chain before a voucher was signed
+        this.db.updateDeposit(tx.txid, tx.vout, conf, "seen");
+        res.reorged++;
+      } else if (existing.status === "seen" && conf >= this.cfg.confirmations) {
         this.db.updateDeposit(tx.txid, tx.vout, conf, "confirmed");
         res.confirmed++;
       } else if (existing.status === "reorged" && conf >= 0) {
@@ -100,13 +109,13 @@ export class VoucherIssuer {
   constructor(
     private db: PepDb,
     private signer: LocalAccount,
-    private p: { chainId: number; claimContract: `0x${string}`; validitySeconds: number; minDepositUnits: bigint },
+    private p: { chainId: number; claimContract: `0x${string}`; validitySeconds: number; minDepositUnits: bigint; confirmations: number },
   ) {}
 
   async issue(nowSeconds = Math.floor(Date.now() / 1000)): Promise<number> {
     let n = 0;
     for (const d of this.db.depositsByStatus("confirmed")) {
-      if (!d.evm_address) continue;
+      if (!d.evm_address || d.confirmations < this.p.confirmations) continue;
       const amount = BigInt(d.amount_units);
       if (amount < this.p.minDepositUnits) continue;
       const v = await signVoucher(this.signer, {

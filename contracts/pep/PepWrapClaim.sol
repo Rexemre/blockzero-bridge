@@ -3,10 +3,10 @@ pragma solidity ^0.8.28;
 
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
-import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {WPEP} from "./WPEP.sol";
+import {BridgeFee} from "./BridgeFee.sol";
 
 /// @title PEP wrap claim (BSC)
 /// @notice Users claim wPEP with a relayer signature after a native PEP deposit has enough confirmations.
@@ -14,10 +14,11 @@ import {WPEP} from "./WPEP.sol";
 /// @dev Differences to BlozWrapClaim (lessons from the BLOZ bridge):
 ///      - wrapId = keccak256(pepTxid, vout): one native deposit output can mint at most once, even if the
 ///        relayer database is lost or the signer key leaks.
-///      - per-claim cap and rolling 24 h mint cap bound the damage of a compromised signer.
+///      - per-claim cap and a fixed 24 h mint window bound the damage of a compromised signer (worst case about
+///        2x dailyMintCap around a window reset, so set the cap to half the tolerated loss).
 ///      - signer rotation and caps only via DEFAULT_ADMIN_ROLE (TimelockController owned by the multisig),
 ///        pausing via PAUSER_ROLE (multisig + ops key) without delay.
-contract PepWrapClaim is EIP712, AccessControl, Pausable, ReentrancyGuard {
+contract PepWrapClaim is EIP712, BridgeFee, Pausable, ReentrancyGuard {
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
     bytes32 private constant CLAIM_TYPEHASH =
         keccak256("Claim(address to,uint256 amount,bytes32 wrapId,uint256 deadline)");
@@ -33,7 +34,8 @@ contract PepWrapClaim is EIP712, AccessControl, Pausable, ReentrancyGuard {
 
     mapping(bytes32 => bool) public claimed;
 
-    event WrapClaimed(bytes32 indexed wrapId, address indexed to, uint256 amount);
+    /// @param amount gross deposit; the user receives amount - fee, feeRecipient receives fee
+    event WrapClaimed(bytes32 indexed wrapId, address indexed to, uint256 amount, uint256 fee);
     event ClaimSignerChanged(address indexed previous, address indexed next);
     event LimitsChanged(uint256 maxClaimAmount, uint256 dailyMintCap);
 
@@ -43,7 +45,9 @@ contract PepWrapClaim is EIP712, AccessControl, Pausable, ReentrancyGuard {
         address admin,
         address pauser,
         uint256 maxClaim,
-        uint256 dailyCap
+        uint256 dailyCap,
+        uint16 feeBps_,
+        address feeRecipient_
     ) EIP712("PepWrapClaim", "1") {
         require(wPEPToken != address(0) && signer != address(0), "zero addr");
         require(admin != address(0) && pauser != address(0), "zero addr");
@@ -52,6 +56,7 @@ contract PepWrapClaim is EIP712, AccessControl, Pausable, ReentrancyGuard {
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
         _grantRole(PAUSER_ROLE, pauser);
         _setLimits(maxClaim, dailyCap);
+        _setFee(feeBps_, feeRecipient_);
     }
 
     /// @notice wrapId for a native deposit output (must match the relayer, see pep-relayer/src/voucher.ts).
@@ -60,6 +65,7 @@ contract PepWrapClaim is EIP712, AccessControl, Pausable, ReentrancyGuard {
     }
 
     /// @notice Mint wPEP to `to` (= msg.sender) for the native deposit `pepTxid:vout`.
+    /// @param amount gross deposit in base units as signed by the relayer; the fee is deducted here.
     function claim(
         address to,
         uint256 amount,
@@ -88,8 +94,10 @@ contract PepWrapClaim is EIP712, AccessControl, Pausable, ReentrancyGuard {
         mintedInWindow += amount;
 
         claimed[wrapId] = true;
-        wPEP.mint(to, amount);
-        emit WrapClaimed(wrapId, to, amount);
+        uint256 fee = feeOf(amount);
+        wPEP.mint(to, amount - fee);
+        if (fee > 0) wPEP.mint(feeRecipient, fee);
+        emit WrapClaimed(wrapId, to, amount, fee);
     }
 
     function setClaimSigner(address next) external onlyRole(DEFAULT_ADMIN_ROLE) {
