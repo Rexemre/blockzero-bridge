@@ -1,0 +1,12 @@
+{
+  "network": "bsc",
+  "chainId": 56,
+  "wPEP": "0xFb9E713401B7b9Eb60901e6528Cb59c1149Ccf3F",
+  "pepWrapClaim": "0x04C2D088beb6A8f96E3B12f49D858Fd3313fAe29",
+  "pepBridge": "0x648183BdEC71E54326B80216d64417505a4aD089",
+  "admin": "0x05099631D705210ab9B62fd696111A27446e1117",
+  "pauser": "0x243facffe1840fbe68d5c7beb1e80a2c4abd8196",
+  "claimSigner": "0x13d644126fc05aee0c16a16c5534fb950dd4cb12",
+  "feeRecipient": "0x05099631D705210ab9B62fd696111A27446e1117",
+  "feeBps": 80
+}
