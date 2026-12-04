@@ -19,7 +19,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="https://bloz.org/assets/favicon-32.png?v=11" />
   <meta name="theme-color" content="#05070A" />
   <link rel="stylesheet" href="../styles.css?v=3" />
-  <link rel="stylesheet" href="./pep.css?v=3" />
+  <link rel="stylesheet" href="./pep.css?v=4" />
   <style id="bz-suite-fallback">nav.bz-suite{display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px;padding:10px 24px;background:#05070a;border-bottom:1px solid rgba(111,231,255,.16);font-family:sans-serif}nav.bz-suite a{color:#bfc7d5;text-decoration:none}nav.bz-suite .bz-suite-brand img{height:40px;width:auto;vertical-align:middle}nav.bz-suite .bz-suite-links{display:flex;flex-wrap:wrap;gap:6px 18px}nav.bz-suite a.active{color:#2ee6a8}nav.bz-suite .bz-suite-live{display:none}</style>
   <link rel="stylesheet" href="https://bloz.org/assets/bloz-header.css?v=30" />
 </head>
@@ -153,32 +153,67 @@
       <div id="unwrap-history" class="history"></div>
     </section>
 
-    <!-- ============ CUSTODY + RESERVE ============ -->
-    <section class="panel trust" id="custody">
-      <h2>How custody works</h2>
+    <!-- ============ CUSTODY + RESERVE (cards) ============ -->
+    <section class="pep-info" id="custody">
+      <h2 class="pep-info-title">How the bridge works</h2>
       <p class="lede-small">This is a <strong>custodial</strong> bridge. Please read this before you use it.</p>
-      <ul class="trust-list">
-        <li><strong>Who holds the PEP:</strong> every PEP you deposit is held by Block Zero, partly in a hot wallet on the bridge
-          server (for payouts) and mostly in a <strong>2-of-3 multisig cold reserve</strong> whose keys are kept in separate places.</li>
-        <li><strong>Backing:</strong> 1 wPEP is backed by 1 PEP. No contract enforces this on the Pepecoin side; you rely on
-          Block Zero keeping the reserve. That is why the reserve is published below and can be checked by anyone.</li>
-        <li><strong>Not trustless:</strong> the bridge operator can pause the contracts, and payouts depend on Block Zero’s
-          servers and keys. If the operator fails, is hacked or stops, wPEP may lose its backing.</li>
-        <li><strong>On-chain safety rails:</strong> wPEP can only be minted by the claim contract, once per Pepecoin deposit and only
-          with a voucher signed for your wallet<span id="rails-limits"></span>. Unwrap destinations are checked on-chain, so typos revert before anything is burned.</li>
-        <li><strong>Fees:</strong> <span class="fee-bps-text">0.8%</span> on wrap and on unwrap (paid in wPEP to the bridge fee address, so the fee stays backed too),
-          plus network costs: BNB gas on BSC and the Pepecoin network fee on payouts. <span id="fee-source"></span></li>
-      </ul>
+      <div class="pep-cards">
 
-      <h3 class="pep-h3">Public reserve proof</h3>
-      <dl id="reserve-dl" class="trust-dl"></dl>
-      <p class="fineprint">Formula: <code>hot wallet + cold reserve ≥ wPEP totalSupply + open unwraps + deposits not yet minted + deposits under review</code>.
-        Open unwraps are wPEP already burned whose PEP is still being paid out; deposits not yet minted are PEP received for users
-        who have not claimed their wPEP yet; deposits under review (wrong address, above the limit, below the minimum) still
-        belong to their senders. All of them are owed to users, so they count like supply. The operator buffer is Block Zero's
-        own PEP inside the hot wallet; it pays the network fees of moving funds between hot and cold storage. Compare
-        <a id="link-supply" href="https://bscscan.com/token/0xFb9E713401B7b9Eb60901e6528Cb59c1149Ccf3F" target="_blank" rel="noopener">wPEP totalSupply on BscScan</a>
-        with the cold reserve address on a Pepecoin explorer (links above). <span id="reserve-note"></span></p>
+        <article class="pep-card">
+          <div class="pep-card-icon" aria-hidden="true">🔐</div>
+          <h3>Custody</h3>
+          <ul class="trust-list">
+            <li><strong>Who holds the PEP:</strong> every PEP you deposit is held by Block Zero in the bridge's hot wallet (for payouts).
+              A <strong>2-of-3 multisig cold reserve</strong> with keys in separate places is being set up; once active, its address is listed in the reserve proof.</li>
+            <li><strong>Backing:</strong> 1 wPEP is backed by 1 PEP. No contract enforces this on the Pepecoin side; you rely on
+              Block Zero keeping the reserve, which is why it is published and can be checked by anyone.</li>
+            <li><strong>Not trustless:</strong> payouts depend on Block Zero’s servers and keys. If the operator fails, is hacked or stops,
+              wPEP may lose its backing.</li>
+          </ul>
+        </article>
+
+        <article class="pep-card">
+          <div class="pep-card-icon" aria-hidden="true">💸</div>
+          <h3>Fees</h3>
+          <ul class="trust-list">
+            <li><strong><span class="fee-bps-text">0.8%</span></strong> on wrap and on unwrap, paid in wPEP to the bridge fee address, so the fee stays backed too.</li>
+            <li><strong>BNB gas:</strong> you pay it yourself for the claim and for the unwrap.</li>
+            <li><strong>Pepecoin network fee:</strong> deducted from the PEP you receive on unwrap.</li>
+          </ul>
+          <p class="fineprint"><span id="fee-source"></span></p>
+        </article>
+
+        <article class="pep-card">
+          <div class="pep-card-icon" aria-hidden="true">🛡️</div>
+          <h3>Security</h3>
+          <ul class="trust-list">
+            <li><strong>On-chain safety rails:</strong> wPEP can only be minted by the claim contract, once per Pepecoin deposit and only
+              with a voucher signed for your wallet<span id="rails-limits"></span>.</li>
+            <li><strong>Typo protection:</strong> unwrap destinations are checked on-chain, so a wrong address reverts before anything is burned.</li>
+            <li><strong>Emergency stop:</strong> if the bridge service detects something unusual it stops issuing vouchers and payouts at once;
+              the operator can also pause the contracts on BSC.</li>
+          </ul>
+        </article>
+
+        <article class="pep-card pep-card--reserve">
+          <div class="pep-card-icon" aria-hidden="true">📊</div>
+          <h3>Public reserve proof <span class="pep-card-live">live</span></h3>
+          <dl id="reserve-dl" class="trust-dl"></dl>
+          <p class="pep-card-links">
+            <a id="link-supply" href="https://bscscan.com/token/0xFb9E713401B7b9Eb60901e6528Cb59c1149Ccf3F" target="_blank" rel="noopener">wPEP totalSupply on BscScan ↗</a>
+            <a href="/api/pep/reserve" target="_blank" rel="noopener">Raw reserve data ↗</a>
+          </p>
+          <details class="pep-card-more"><summary>How is this calculated?</summary>
+            <p class="fineprint">Formula: <code>hot wallet + cold reserve ≥ wPEP totalSupply + open unwraps + deposits not yet minted + deposits under review</code>.
+              Open unwraps are wPEP already burned whose PEP is still being paid out; deposits not yet minted are PEP received for users
+              who have not claimed their wPEP yet; deposits under review (wrong address, above the limit, below the minimum) still
+              belong to their senders. All of them are owed to users, so they count like supply. The operator buffer is Block Zero's
+              own PEP inside the hot wallet; it pays the network fees of moving funds between hot and cold storage. Cold reserve
+              addresses link to a Pepecoin explorer. <span id="reserve-note"></span></p>
+          </details>
+        </article>
+
+      </div>
     </section>
 
     <!-- ============ FAQ ============ -->
@@ -243,6 +278,6 @@
     data-watch-token-symbol="wPEP"
     data-watch-token-image="https://bridge.bloz.org/pep/wpep-logo-200.png"></script>
   <script src="./pep-address.js?v=1"></script>
-  <script src="./pep.js?v=3"></script>
+  <script src="./pep.js?v=4"></script>
 </body>
 </html>

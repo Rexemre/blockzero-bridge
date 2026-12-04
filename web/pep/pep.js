@@ -393,6 +393,7 @@
     row("Surplus", fmt(r.surplusUnits) + " PEP");
     row("Status", r.backed ? "Fully backed" : "Reserve below what is owed – bridge should pause");
     (r.coldAddresses || []).forEach(function (a) { row("Cold reserve address", a, PEP_EXPLORER_ADDR + encodeURIComponent(a)); });
+    if (!(r.coldAddresses || []).length) row("Cold reserve address", "not set up yet");
     row("Measured", r.ts ? new Date(r.ts).toLocaleString() : "–");
     $("reserve-note").textContent = r.reserveNote || "";
   }
