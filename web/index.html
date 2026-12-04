@@ -13,7 +13,7 @@
   <link rel="icon" type="image/png" href="https://bloz.org/assets/favicon.png?v=11" />
   <link rel="apple-touch-icon" href="https://bloz.org/assets/apple-touch-icon.png?v=11" />
   <meta name="theme-color" content="#05070A" />
-  <link rel="stylesheet" href="./styles.css?v=3" />
+  <link rel="stylesheet" href="./styles.css?v=4" />
   <style id="bz-suite-fallback">nav.bz-suite{display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px;padding:10px 24px;background:#05070a;border-bottom:1px solid rgba(111,231,255,.16);font-family:sans-serif}nav.bz-suite a{color:#bfc7d5;text-decoration:none}nav.bz-suite .bz-suite-brand img{height:40px;width:auto;vertical-align:middle}nav.bz-suite .bz-suite-links{display:flex;flex-wrap:wrap;gap:6px 18px}nav.bz-suite a.active{color:#2ee6a8}nav.bz-suite .bz-suite-live{display:none}</style>
   <link rel="stylesheet" href="https://bloz.org/assets/bloz-header.css?v=30" />
 </head>
@@ -35,95 +35,137 @@
       <span class="hero-eyebrow">Block Zero ↔ BNB Smart Chain</span>
       <h1>BLOZ <span class="text-grad-bridge">Bridge</span></h1>
       <p class="hero-desc">
-        Wrap native <strong>BLOZ</strong> to <strong>wBLOZ</strong> (BEP-20) for DEX trading on BSC.
-        Unwrap anytime to get native BLOZ back. Fully backed reserve.
+        Move native <strong>BLOZ</strong> to <strong>wBLOZ</strong> (BEP-20) on BSC and back, 1:1.
+        Every wBLOZ is backed by BLOZ in the bridge reserve.
       </p>
 
       <!-- Live reserve status (filled by JS) -->
       <div id="reserves" class="reserves">Loading reserves…</div>
+    </section>
 
-      <!-- Trust badges -->
-      <div class="hero-badges">
-        <span class="hero-badge teal"><strong>0%</strong>&nbsp;bridge fee</span>
-        <span class="hero-badge ok">✓ Fully backed</span>
-        <span class="hero-badge"><strong>6</strong>&nbsp;confirmations required</span>
-        <span class="hero-badge">Auto-refund on failure</span>
-      </div>
+    <!-- ============ DIRECTION ============ -->
+    <h2 class="flow-title">Choose a direction</h2>
+    <div class="tabs dir-tiles" role="tablist">
+      <button class="tab dir-tile active" data-tab="wrap" role="tab">
+        <span class="dir-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span>
+        <span class="dir-pair">BLOZ <span class="dir-arrow">→</span> wBLOZ</span>
+        <span class="dir-sub">Wrap · native BLOZ to BSC</span>
+      </button>
+      <button class="tab dir-tile" data-tab="unwrap" role="tab">
+        <span class="dir-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12l7 7 7-7"/></svg></span>
+        <span class="dir-pair">wBLOZ <span class="dir-arrow">→</span> BLOZ</span>
+        <span class="dir-sub">Unwrap · back to Block Zero</span>
+      </button>
+    </div>
 
-      <!-- wBLOZ price + trade -->
-      <div class="bridge-price">
-        <div>
-          <div class="bridge-price-kicker">PancakeSwap · wBLOZ/USDT</div>
-          <div>
-            <span class="bridge-price-value" data-bz-price>…</span>
-            <span class="bridge-price-unit">USDT</span>
-          </div>
-          <div class="bridge-price-note">Indicative DEX price · third-party swap · not financial advice</div>
-        </div>
-        <div class="bridge-price-actions">
-          <a class="btn-buy-wbloz" href="https://pancakeswap.finance/swap?chain=bsc&amp;outputCurrency=0x395B11E87ac0630aF9DC32520f411dB17C13F24C&amp;inputCurrency=0x55d398326f99059fF775485246999027B3197955" target="_blank" rel="noopener noreferrer">Buy wBLOZ</a>
-          <a class="btn-mine-bloz" href="https://pool.bloz.org">Mine BLOZ</a>
-        </div>
-      </div>
-
-      <!-- Connect wallet -->
-      <div class="hero-actions">
+    <!-- ============ STEP 1 (both directions) ============ -->
+    <section class="flow-step flow-connect" id="step-connect">
+      <span class="step-num">1</span>
+      <div class="step-body">
+        <h3>Connect wallet</h3>
+        <p class="step-text">Switches to <strong>BNB Smart Chain</strong> automatically and offers to add wBLOZ to your wallet.</p>
         <button id="connect" class="btn-connect">Connect Wallet</button>
       </div>
     </section>
 
-    <!-- ============ TABS ============ -->
-    <div class="tabs">
-      <button class="tab active" data-tab="wrap">⬆ Wrap → wBLOZ</button>
-      <button class="tab" data-tab="unwrap">⬇ Unwrap → BLOZ</button>
-    </div>
-
     <!-- ============ WRAP PANEL ============ -->
-    <section id="panel-wrap" class="panel">
-      <h2>Wrap BLOZ → wBLOZ</h2>
-      <ol class="steps">
-        <li>Connect your BSC wallet (MetaMask) using the button above.</li>
-        <li>Click <strong>Create deposit address</strong> to get a unique BLOZ address (one active per wallet).</li>
-        <li>Send native BLOZ in <strong>one transaction</strong> — any amount ≥ 0.01 BLOZ. You receive <strong>100%</strong> as wBLOZ (<strong>0% bridge fee</strong>).</li>
-        <li>Do <strong>not</strong> send twice to the same address. Finish or wait for expiry before creating a new one.</li>
-        <li>After <span id="min-conf">6</span> confirmations, click <strong>Claim wBLOZ</strong> — you pay a small BNB gas fee.</li>
-        <li>Claim within <span id="claim-expiry-hours">7</span> days after deposit confirms — otherwise BLOZ is <strong>auto-refunded</strong> to the sending address (minus network fee).</li>
-        <li>MetaMask does not show wBLOZ by itself: after the claim, click <strong>Add wBLOZ to MetaMask</strong> once.</li>
-      </ol>
-      <button id="create-wrap" class="btn btn-primary" disabled>Create deposit address</button>
-      <p id="wrap-connect-hint" class="unwrap-note">Connect your wallet above first — the button unlocks once you are connected.</p>
-      <div id="wrap-result" class="result" hidden></div>
-      <div id="wrap-done" class="result" hidden></div>
-      <div id="wrap-history" class="history"></div>
+    <section id="panel-wrap" class="panel flow-panel">
+      <div class="facts">
+        <div class="fact"><span class="fact-k">Bridge fee</span><span class="fact-v">0%</span></div>
+        <div class="fact"><span class="fact-k">Minimum</span><span class="fact-v">0.01 BLOZ</span></div>
+        <div class="fact"><span class="fact-k">Time</span><span class="fact-v"><span id="min-conf">6</span> Block Zero confirmations, then claim</span></div>
+      </div>
+
+      <div class="flow-step">
+        <span class="step-num">2</span>
+        <div class="step-body">
+          <h3>Create deposit address</h3>
+          <p class="step-text">You get a unique BLOZ address for your wallet (one active at a time).</p>
+          <button id="create-wrap" class="btn btn-primary" disabled>Create deposit address</button>
+          <p id="wrap-connect-hint" class="unwrap-note">Connect your wallet in step 1 first.</p>
+          <div id="wrap-result" class="result" hidden></div>
+        </div>
+      </div>
+
+      <div class="flow-step">
+        <span class="step-num">3</span>
+        <div class="step-body">
+          <h3>Send BLOZ</h3>
+          <p class="step-text">Send native BLOZ in <strong>one transaction</strong>, any amount from 0.01 BLOZ. You receive <strong>100%</strong> as wBLOZ. Do <strong>not</strong> send twice to the same address.</p>
+        </div>
+      </div>
+
+      <div class="flow-step">
+        <span class="step-num">4</span>
+        <div class="step-body">
+          <h3>Claim wBLOZ</h3>
+          <p class="step-text">After the confirmations, click <strong>Claim wBLOZ</strong> in the status below (small BNB gas fee). Claim within <span id="claim-expiry-hours">7</span> days, otherwise your BLOZ is <strong>auto-refunded</strong> to the sender (minus network fee).</p>
+        </div>
+      </div>
+
+      <div class="flow-step flow-status">
+        <span class="step-num">5</span>
+        <div class="step-body">
+          <h3>Status</h3>
+          <div id="wrap-done" class="result" hidden></div>
+          <div id="wrap-history" class="history"><p class="step-text">Your deposits and claims appear here once your wallet is connected.</p></div>
+        </div>
+      </div>
     </section>
 
     <!-- ============ UNWRAP PANEL ============ -->
-    <section id="panel-unwrap" class="panel" hidden>
-      <h2>Unwrap wBLOZ → BLOZ</h2>
-      <ol class="steps">
-        <li>Connect MetaMask on <strong>BNB Smart Chain</strong> with wBLOZ in your wallet.</li>
-        <li>Enter the amount and your Block Zero receive address (<code>bz1…</code>).</li>
-        <li>Approve wBLOZ (first time only) and confirm unwrap — <strong>you pay BNB gas</strong>.</li>
-        <li>Native BLOZ is sent to your <code>bz1…</code> address after relayer processing (usually minutes).</li>
-        <li>Payout = unwrap amount minus a small network fee only (see below).</li>
-      </ol>
-      <p id="unwrap-balance" class="unwrap-balance">Connect wallet to see your wBLOZ balance.</p>
-      <p id="unwrap-fee-note" class="unwrap-note">Bridge fee + network fee: loading…</p>
-      <label for="unwrap-amount">Amount (wBLOZ)</label>
-      <input id="unwrap-amount" type="text" inputmode="decimal" placeholder="10.0" />
-      <p id="unwrap-estimate" class="unwrap-note" hidden></p>
-      <label for="unwrap-bz1">Block Zero address (bz1…)</label>
-      <input id="unwrap-bz1" type="text" placeholder="bz1…" autocomplete="off" spellcheck="false" />
-      <p id="unwrap-bz1-hint" class="unwrap-note" aria-live="polite" hidden></p>
-      <button id="do-unwrap" class="btn btn-primary" disabled>Unwrap to BLOZ</button>
-      <p class="unwrap-note">You pay BNB gas for approve + unwrap · Bridge reserve must cover your amount</p>
-      <div id="unwrap-status" class="result" hidden></div>
-      <div id="unwrap-history" class="history"></div>
+    <section id="panel-unwrap" class="panel flow-panel" hidden>
+      <div class="facts">
+        <div class="fact"><span class="fact-k">Bridge fee</span><span class="fact-v">0%</span></div>
+        <div class="fact"><span class="fact-k">Network fee</span><span class="fact-v">0.00001 BLOZ</span></div>
+        <div class="fact"><span class="fact-k">Time</span><span class="fact-v">Usually minutes</span></div>
+      </div>
+
+      <div class="flow-step">
+        <span class="step-num">2</span>
+        <div class="step-body">
+          <h3>Amount</h3>
+          <p id="unwrap-balance" class="unwrap-balance">Connect wallet to see your wBLOZ balance.</p>
+          <label for="unwrap-amount">Amount (wBLOZ)</label>
+          <input id="unwrap-amount" type="text" inputmode="decimal" placeholder="10.0" />
+          <p id="unwrap-estimate" class="unwrap-note" hidden></p>
+          <p id="unwrap-fee-note" class="unwrap-note">Bridge fee + network fee: loading…</p>
+        </div>
+      </div>
+
+      <div class="flow-step">
+        <span class="step-num">3</span>
+        <div class="step-body">
+          <h3>Block Zero address</h3>
+          <label for="unwrap-bz1">Your receive address (bz1…)</label>
+          <input id="unwrap-bz1" type="text" placeholder="bz1…" autocomplete="off" spellcheck="false" />
+          <p id="unwrap-bz1-hint" class="unwrap-note" aria-live="polite" hidden></p>
+        </div>
+      </div>
+
+      <div class="flow-step">
+        <span class="step-num">4</span>
+        <div class="step-body">
+          <h3>Approve &amp; unwrap</h3>
+          <p class="step-text">Approve wBLOZ (first time only), then confirm the unwrap. You pay BNB gas for both.</p>
+          <button id="do-unwrap" class="btn btn-primary" disabled>Unwrap to BLOZ</button>
+        </div>
+      </div>
+
+      <div class="flow-step flow-status">
+        <span class="step-num">5</span>
+        <div class="step-body">
+          <h3>Status</h3>
+          <p class="step-text">BLOZ is sent to your <code>bz1…</code> address after relayer processing.</p>
+          <div id="unwrap-status" class="result" hidden></div>
+          <div id="unwrap-history" class="history"></div>
+        </div>
+      </div>
     </section>
 
     <!-- ============ TRUST & TRANSPARENCY ============ -->
-    <section class="panel trust" id="trust-panel">
-      <h2>Trust &amp; transparency</h2>
+    <details class="panel trust info-fold" id="trust-panel">
+      <summary><h2>Trust &amp; transparency</h2></summary>
       <p class="lede-small">Every wBLOZ is backed by native BLOZ held in the bridge wallet. Minting happens only through the on-chain claim contract after your deposit confirms.</p>
       <dl id="trust-info" class="trust-dl"></dl>
       <ul class="trust-list">
@@ -134,14 +176,22 @@
         <li><strong>Verify yourself:</strong> compare live reserves above with <code>wBLOZ.totalSupply()</code> on BscScan and the bridge wallet balance on the Block Zero explorer.</li>
       </ul>
       <p class="fineprint" id="trust-links">Source code and full trust model: loading…</p>
-    </section>
+    </details>
 
     <!-- ============ CONTRACTS ============ -->
-    <section class="contracts">
-      <h2>Contracts (BSC)</h2>
+    <details class="panel contracts info-fold">
+      <summary><h2>Contracts (BSC)</h2></summary>
       <dl id="contract-info"></dl>
       <p class="fineprint" style="margin-top:0.75rem">Only use the official contract addresses above. Only send BLOZ to deposit addresses generated on this page.</p>
-    </section>
+    </details>
+
+    <footer class="bridge-foot">
+      <a href="https://bloz.org/buy/">Buy wBLOZ</a>
+      <span aria-hidden="true">·</span>
+      <a href="https://bloz.org/#mining">Mine BLOZ</a>
+      <span aria-hidden="true">·</span>
+      <a href="https://explorer.bloz.org">Explorer</a>
+    </footer>
 
   </main>
 
@@ -168,10 +218,19 @@
     document.addEventListener('DOMContentLoaded', function () {
       var hero = document.querySelector('.hero');
       if (hero) mark(hero, 0);
-      document.querySelectorAll('.tabs, .panel, .trust, .contracts').forEach(function (el, i) {
+      document.querySelectorAll('.tabs, .flow-step, .panel').forEach(function (el, i) {
         mark(el, (i * 0.1).toFixed(2));
       });
     });
+  })();
+  /* Step 1 turns green once app.js shows the connected address on the button */
+  (function () {
+    var btn = document.getElementById('connect');
+    var step = document.getElementById('step-connect');
+    if (!btn || !step || !window.MutationObserver) return;
+    new MutationObserver(function () {
+      step.classList.toggle('done', /^0x/i.test(btn.textContent.trim()));
+    }).observe(btn, { childList: true, characterData: true, subtree: true });
   })();
   </script>
   <!-- «Ask AI» (Task 0e29): kein Skript in dieser Seite. Der Chat laeuft isoliert im sandboxed iframe von bloz.org
