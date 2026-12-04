@@ -62,3 +62,9 @@
 .wrap-value, .wrap-row { overflow-wrap: anywhere; }
 
 button[disabled] { cursor: not-allowed; }
+
+.pep-own-wallet {
+  margin: 0.25rem 0 1rem; padding: 0.65rem 0.9rem;
+  border-left: 3px solid var(--warn); background: rgba(240,180,41,0.07);
+  border-radius: var(--radius-sm); font-size: 0.86rem; line-height: 1.5; color: var(--text);
+}

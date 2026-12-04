@@ -19,7 +19,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="https://bloz.org/assets/favicon-32.png?v=11" />
   <meta name="theme-color" content="#05070A" />
   <link rel="stylesheet" href="../styles.css?v=3" />
-  <link rel="stylesheet" href="./pep.css?v=1" />
+  <link rel="stylesheet" href="./pep.css?v=2" />
   <style id="bz-suite-fallback">nav.bz-suite{display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px;padding:10px 24px;background:#05070a;border-bottom:1px solid rgba(111,231,255,.16);font-family:sans-serif}nav.bz-suite a{color:#bfc7d5;text-decoration:none}nav.bz-suite .bz-suite-brand img{height:40px;width:auto;vertical-align:middle}nav.bz-suite .bz-suite-links{display:flex;flex-wrap:wrap;gap:6px 18px}nav.bz-suite a.active{color:#2ee6a8}nav.bz-suite .bz-suite-live{display:none}</style>
   <link rel="stylesheet" href="https://bloz.org/assets/bloz-header.css?v=30" />
 </head>
@@ -34,17 +34,18 @@
   </nav>
   <div class="bg-glow" aria-hidden="true"></div>
 
-  <div id="banner-halted" class="pep-banner pep-banner--err" role="alert" hidden>
-    <strong>Bridge paused.</strong> <span id="halted-reason">Safety stop by the operator.</span>
-    All wrap, claim and unwrap actions are switched off until the check is finished. Deposits and unwraps already made are recorded and are processed after the check.
+  <div id="banner-paused" class="pep-banner pep-banner--warn" role="status" hidden>
+    <strong>Bridge temporarily paused.</strong> <span id="paused-detail">Wrap, claim and unwrap are paused for a short check.
+    Deposits and unwraps already made are recorded and processed afterwards.</span>
   </div>
   <div id="banner-preview" class="pep-banner pep-banner--warn" role="status" hidden>
-    <strong>Preview – deposits are not open yet.</strong> This page shows the live contracts and the live reserve,
-    but no deposit addresses are handed out. Please do not send PEP anywhere yet.
+    <strong>Deposits are not open yet.</strong> This page already shows the live contracts and the live reserve,
+    but no deposit addresses are handed out yet. Please do not send PEP anywhere yet.
   </div>
   <div id="banner-mismatch" class="pep-banner pep-banner--err" role="alert" hidden>
-    <strong>Contract mismatch.</strong> The bridge service reports contract addresses that differ from the ones published on this page.
-    All actions are switched off for your safety. Please report this in the Block Zero help centre.
+    <strong>Contract mismatch.</strong> The bridge service reports contract details that differ from the ones published on this page
+    (<span id="mismatch-detail"></span>). All actions are switched off for your safety; nothing from the service is used.
+    Please report this in the Block Zero help centre.
   </div>
   <div id="banner-api" class="pep-banner pep-banner--err" role="status" hidden>
     Bridge service unreachable right now. Actions are disabled; please try again in a few minutes.
@@ -69,7 +70,7 @@
       <div id="reserves" class="reserves">Loading reserve…</div>
 
       <div class="hero-badges">
-        <span class="hero-badge teal"><strong id="badge-fee">0.8%</strong>&nbsp;bridge fee</span>
+        <span class="hero-badge teal" title="Read from the bridge contracts on BNB Smart Chain"><strong id="badge-fee">0.8%</strong>&nbsp;bridge fee</span>
         <span class="hero-badge" id="badge-backed">Reserve: loading…</span>
         <span class="hero-badge"><strong id="badge-conf">60</strong>&nbsp;PEP confirmations</span>
         <span class="hero-badge">Custodial · publicly verifiable</span>
@@ -90,12 +91,15 @@
     <section id="panel-wrap" class="panel">
       <h2>Wrap PEP → wPEP</h2>
       <ol class="steps">
-        <li>Connect your wallet (MetaMask) on <strong>BNB Smart Chain</strong>.</li>
+        <li>Connect <strong>your own wallet</strong> (MetaMask, Trust Wallet …) on <strong>BNB Smart Chain</strong>.</li>
         <li>Get your personal <strong>PEP deposit address</strong>. It stays linked to your wallet; you can reuse it.</li>
-        <li>Send native PEP from any Pepecoin wallet. Minimum <span id="w-min">10</span> PEP, maximum <span id="w-max">10,000</span> PEP per deposit.</li>
+        <li>Send native PEP from any Pepecoin wallet. Minimum <span id="w-min">10</span> PEP per deposit<span id="w-max-text"></span>.</li>
         <li>After <span id="w-conf">60</span> confirmations (about 1 hour) a <strong>claim voucher</strong> appears below.</li>
-        <li>Click <strong>Claim wPEP</strong> within 72 hours. You pay a small BNB gas fee; the 0.8% bridge fee is deducted in the contract.</li>
+        <li>Click <strong>Claim wPEP</strong> within 72 hours. You pay a small BNB gas fee; the <span class="fee-wrap-text">0.8%</span> bridge fee is deducted in the contract.</li>
       </ol>
+      <p class="pep-own-wallet" role="note"><strong>Use your own wallet, not an exchange address.</strong> A claim voucher can only be
+        redeemed by the BSC wallet it was issued to, and you have to sign the claim yourself. Exchange deposit addresses cannot
+        claim, so wPEP for them would stay unclaimed.</p>
 
       <div class="pep-calc">
         <label for="calc-wrap">Example: if you deposit</label>
@@ -121,7 +125,8 @@
           <button id="copy-address" class="btn btn-small" type="button">Copy</button>
         </div>
         <p class="unwrap-note">Send only native <strong>Pepecoin (PEP)</strong> to this address. Other coins sent here are lost.
-          Amounts below the minimum or above the maximum are not minted automatically and need a manual review.</p>
+          Amounts below the minimum<span id="deposit-max-text"></span> are not minted automatically and need a manual review.
+          The voucher can only be claimed by the wallet shown above.</p>
       </div>
 
       <div id="wrap-history" class="history"></div>
@@ -165,10 +170,10 @@
           Block Zero keeping the reserve. That is why the reserve is published below and can be checked by anyone.</li>
         <li><strong>Not trustless:</strong> the bridge operator can pause the contracts, and payouts depend on Block Zero’s
           servers and keys. If the operator fails, is hacked or stops, wPEP may lose its backing.</li>
-        <li><strong>On-chain safety rails:</strong> wPEP can only be minted by the claim contract, once per Pepecoin deposit,
-          with a per-deposit maximum and a daily mint limit. Unwrap destinations are checked on-chain, so typos revert before anything is burned.</li>
+        <li><strong>On-chain safety rails:</strong> wPEP can only be minted by the claim contract, once per Pepecoin deposit and only
+          with a voucher signed for your wallet<span id="rails-limits"></span>. Unwrap destinations are checked on-chain, so typos revert before anything is burned.</li>
         <li><strong>Fees:</strong> <span class="fee-bps-text">0.8%</span> on wrap and on unwrap (paid in wPEP to the bridge fee address, so the fee stays backed too),
-          plus network costs: BNB gas on BSC and the Pepecoin network fee on payouts.</li>
+          plus network costs: BNB gas on BSC and the Pepecoin network fee on payouts. <span id="fee-source"></span></li>
       </ul>
 
       <h3 class="pep-h3">Public reserve proof</h3>
@@ -192,16 +197,20 @@
         <p><span class="fee-bps-text">0.8%</span> bridge fee on wrap and on unwrap, plus BNB gas on BSC (you pay it in your wallet) and, on unwrap,
           the Pepecoin network fee, which is deducted from the PEP you receive.</p></details>
       <details><summary>Are there limits?</summary>
-        <p id="faq-limits">Minimum 10 PEP per deposit, maximum 10,000 PEP per deposit, a daily mint limit for all users together,
-          and a minimum unwrap of 10 wPEP. Larger deposits are not lost but need a manual review.</p></details>
+        <p id="faq-limits">Minimum 10 PEP per deposit and a minimum unwrap of 10 wPEP. Smaller deposits are not lost but need a manual review.</p></details>
+      <details><summary>Can I use an exchange?</summary>
+        <p>To <strong>send PEP</strong> you can withdraw from an exchange straight to your personal deposit address. To <strong>receive
+          wPEP</strong> you need your own wallet: the claim voucher is bound to the connected BSC wallet and must be claimed by that wallet
+          itself. An exchange deposit address cannot claim. Move wPEP to an exchange only after you have claimed it.</p></details>
       <details><summary>What if something goes wrong?</summary>
-        <p>Nothing is refunded automatically. Deposits that are too small, too large, sent to an unknown address or affected by a
+        <p>Nothing is refunded automatically. Deposits below the minimum (or above a per-deposit limit, if one is active), sent to an unknown address or affected by a
           Pepecoin chain reorganisation are held and reviewed by hand. If the bridge service detects something unusual (for example
           a deposit that disappears after its voucher was issued) it stops issuing vouchers and payouts at once; pausing the
           contracts on BSC is an operator action. If your voucher expires before you claim, a fresh voucher is issued
           automatically within a few minutes; one deposit can be minted only once.</p></details>
       <details><summary>I do not see wPEP in MetaMask.</summary>
-        <p>MetaMask does not show new tokens by itself. After your claim click <strong>Add wPEP to MetaMask</strong> (8 decimals).</p></details>
+        <p>MetaMask does not show new tokens by itself. When you connect, this page offers to add wPEP once; you can also click
+          <strong>Add wPEP to MetaMask</strong> after your claim (8 decimals, contract below).</p></details>
       <details><summary>Contact</summary>
         <p>Questions or a stuck transfer: ask in the <a href="https://bloz.org/community/help/">Block Zero help centre</a>.
           Include your BSC address and the Pepecoin transaction id; never share seed phrases or private keys.</p></details>
@@ -217,8 +226,12 @@
 
   <!-- self-hosted, byte-identical to ethers@6.13.5 from npm (checked against the registry sha512) -->
   <script src="./vendor/ethers-6.13.5.umd.min.js"></script>
-  <script src="https://bloz.org/assets/bloz-header.js?v=33" defer></script>
+  <!-- the shared header offers wPEP (not wBLOZ) once per wallet when it connects; decimals are read from the contract -->
+  <script src="https://bloz.org/assets/bloz-header.js?v=37" defer
+    data-watch-token-address="0xFb9E713401B7b9Eb60901e6528Cb59c1149Ccf3F"
+    data-watch-token-symbol="wPEP"
+    data-watch-token-image="https://bridge.bloz.org/pep/wpep-logo-200.png"></script>
   <script src="./pep-address.js?v=1"></script>
-  <script src="./pep.js?v=2"></script>
+  <script src="./pep.js?v=3"></script>
 </body>
 </html>

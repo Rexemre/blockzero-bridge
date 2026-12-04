@@ -16,12 +16,24 @@
       blockExplorerUrls: ["https://bscscan.com"],
     },
   };
-  /* Fallback only; the live addresses come from /api/pep/status. */
-  var FALLBACK = {
+  /* Pinned contract addresses (BSC 56). They are the only addresses this page ever sends a transaction to or reads from.
+   * /api/pep/status is only compared against them: any difference shows a visible error and switches every action off. */
+  var PINNED = Object.freeze({
     wPEP: "0xFb9E713401B7b9Eb60901e6528Cb59c1149Ccf3F",
     pepWrapClaim: "0x04C2D088beb6A8f96E3B12f49D858Fd3313fAe29",
     pepBridge: "0x648183BdEC71E54326B80216d64417505a4aD089",
+  });
+  var WPEP_IMAGE = "https://bridge.bloz.org/pep/wpep-logo-200.png";
+  /* Public BSC RPCs (CORS open) for read-only contract values: fee and optional limits. */
+  var BSC_RPCS = ["https://bsc-dataseed.bnbchain.org", "https://bsc-dataseed1.defibit.io"];
+  var SEL = {
+    feeBps: "0x24a9d853",
+    maxClaimAmount: "0xaeef6439",
+    dailyMintCap: "0x2832bcb5",
+    minUnwrapAmount: "0x878e0b3b",
   };
+  /* A limit at or above this (1e9 PEP) counts as "no limit" and is not shown. */
+  var NO_LIMIT_UNITS = 100000000000000000n;
   var PEP_EXPLORER_ADDR = "https://pepeblocks.com/address/";
   var PEP_EXPLORER_TX = "https://pepeblocks.com/tx/";
 
@@ -49,6 +61,8 @@
     wpepBalance: null,
     accountData: null,
     busy: false,
+    /* values read straight from the contracts (null = not read yet / RPC unreachable) */
+    chain: { wrapFeeBps: null, unwrapFeeBps: null, maxClaimUnits: null, dailyMintCapUnits: null, minUnwrapUnits: null },
   };
 
   function $(id) { return document.getElementById(id); }
@@ -84,16 +98,25 @@
     return BigInt(parts[0]) * 100000000n + BigInt((parts[1] || "").padEnd(8, "0"));
   }
 
-  function feeBps() {
-    return state.status && Number.isFinite(Number(state.status.feeBps)) ? BigInt(state.status.feeBps) : 80n;
+  /** Fee in basis points: the contract value (PepWrapClaim for wrap, PepBridge for unwrap) first, then the API, then 80. */
+  function feeBps(kind) {
+    var c = kind === "unwrap" ? state.chain.unwrapFeeBps : state.chain.wrapFeeBps;
+    if (c !== null) return c;
+    var s = state.status;
+    return s && s.feeBps !== null && s.feeBps !== undefined && Number.isFinite(Number(s.feeBps)) ? BigInt(s.feeBps) : 80n;
   }
 
-  function feeOf(units) {
-    return (units * feeBps()) / 10000n;
+  function feeOf(units, kind) {
+    return (units * feeBps(kind)) / 10000n;
   }
 
-  function pctText() {
-    return (Number(feeBps()) / 100).toString() + "%";
+  function pctText(kind) {
+    return (Number(feeBps(kind)) / 100).toString() + "%";
+  }
+
+  function feeBothText() {
+    var w = pctText("wrap"), u = pctText("unwrap");
+    return w === u ? w : w + " (wrap) / " + u + " (unwrap)";
   }
 
   function short(s) {
@@ -103,22 +126,68 @@
 
   /** Always the pinned addresses: the API is only compared against them, never trusted for where to send a tx. */
   function contracts() {
-    return { wPEP: FALLBACK.wPEP, pepWrapClaim: FALLBACK.pepWrapClaim, pepBridge: FALLBACK.pepBridge };
+    return { wPEP: PINNED.wPEP, pepWrapClaim: PINNED.pepWrapClaim, pepBridge: PINNED.pepBridge };
+  }
+
+  /** List of differences between the API and the pinned values (empty = all good). The API value is never used. */
+  function mismatches() {
+    var b = (state.status && state.status.bsc) || {};
+    var out = [];
+    ["wPEP", "pepWrapClaim", "pepBridge"].forEach(function (k) {
+      if (b[k] && String(b[k]).toLowerCase() !== PINNED[k].toLowerCase()) {
+        out.push(k + ": service " + String(b[k]).slice(0, 42) + ", expected " + PINNED[k]);
+      }
+    });
+    if (b.chainId !== undefined && b.chainId !== null && Number(b.chainId) !== BSC.chainId) {
+      out.push("chain: service " + String(b.chainId).slice(0, 12) + ", expected " + BSC.chainId);
+    }
+    return out;
   }
 
   function addressMismatch() {
-    var b = (state.status && state.status.bsc) || {};
-    return ["wPEP", "pepWrapClaim", "pepBridge"].some(function (k) {
-      return b[k] && String(b[k]).toLowerCase() !== FALLBACK[k].toLowerCase();
-    });
+    return mismatches().length > 0;
   }
 
-  function limits() {
+  function apiLimits() {
     return (state.status && state.status.limits) || {};
+  }
+
+  /** A real limit (positive and below NO_LIMIT_UNITS) or null. */
+  function realLimit(v) {
+    if (v === null || v === undefined || v === "") return null;
+    var b = big(v);
+    return b > 0n && b < NO_LIMIT_UNITS ? b : null;
+  }
+
+  /** Smallest real limit of the given candidates (contract value, API value), or null when none is set. */
+  function minLimit() {
+    var best = null;
+    for (var i = 0; i < arguments.length; i++) {
+      var v = realLimit(arguments[i]);
+      if (v !== null && (best === null || v < best)) best = v;
+    }
+    return best;
+  }
+
+  /** Effective limits: minimums from contract/API; maximum and daily cap only when a real one is reported. */
+  function limits() {
+    var l = apiLimits();
+    var c = state.chain;
+    return {
+      confirmations: l.confirmations || 60,
+      minDepositUnits: realLimit(l.minDepositUnits),
+      minUnwrapUnits: c.minUnwrapUnits !== null ? c.minUnwrapUnits : (l.minUnwrapUnits ? big(l.minUnwrapUnits) : null),
+      maxClaimUnits: minLimit(c.maxClaimUnits, l.maxClaimUnits),
+      dailyMintCapUnits: minLimit(c.dailyMintCapUnits, l.dailyMintCapUnits),
+    };
   }
 
   function isHalted() {
     return !!(state.status && state.status.halted && state.status.halted.active);
+  }
+
+  function bscFlag(k) {
+    return !!(state.status && state.status.bsc && state.status.bsc[k] === true);
   }
 
   function depositsOpen() {
@@ -128,6 +197,71 @@
 
   function actionsAllowed() {
     return !!(state.status && state.apiOk && !isHalted() && !addressMismatch());
+  }
+
+  function claimAllowed() {
+    return actionsAllowed() && !bscFlag("claimPaused");
+  }
+
+  function unwrapAllowed() {
+    return actionsAllowed() && !bscFlag("bridgePaused");
+  }
+
+  /** Neutral pause text, or null when nothing is paused. Preview mode has its own banner. */
+  function pauseText() {
+    var s = state.status;
+    if (!s || !state.apiOk || addressMismatch()) return null;
+    if (isHalted()) return "Wrap, claim and unwrap are paused for a short check. Deposits and unwraps already made are recorded and processed afterwards.";
+    if (s.mode !== "live") return null;
+    var parts = [];
+    if (!s.depositsEnabled) parts.push("New deposit addresses are paused for the moment; please do not send PEP until they reopen.");
+    if (bscFlag("claimPaused")) parts.push("Claiming is paused; open vouchers are re-issued automatically after the pause.");
+    if (bscFlag("bridgePaused")) parts.push("Unwrapping is paused.");
+    else if (!s.payoutsEnabled) parts.push("Unwraps are recorded on BSC and paid out as soon as payouts resume.");
+    return parts.length ? parts.join(" ") : null;
+  }
+
+  /* ---------------- contract reads (read-only, public RPC) ---------------- */
+
+  async function rpcCall(to, data) {
+    var last = null;
+    for (var i = 0; i < BSC_RPCS.length; i++) {
+      try {
+        var res = await fetch(BSC_RPCS[i], {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_call", params: [{ to: to, data: data }, "latest"] }),
+          cache: "no-store",
+        });
+        var j = await res.json();
+        if (j && typeof j.result === "string" && /^0x[0-9a-fA-F]{1,64}$/.test(j.result)) return BigInt(j.result);
+        last = new Error("bad rpc answer");
+      } catch (e) {
+        last = e;
+      }
+    }
+    throw last || new Error("rpc unreachable");
+  }
+
+  async function loadChain() {
+    var c = contracts();
+    function read(to, sel) { return rpcCall(to, sel).catch(function () { return null; }); }
+    var r = await Promise.all([
+      read(c.pepWrapClaim, SEL.feeBps),
+      read(c.pepBridge, SEL.feeBps),
+      read(c.pepWrapClaim, SEL.maxClaimAmount),
+      read(c.pepWrapClaim, SEL.dailyMintCap),
+      read(c.pepBridge, SEL.minUnwrapAmount),
+    ]);
+    function bps(v) { return v !== null && v <= 10000n ? v : null; }
+    state.chain = {
+      wrapFeeBps: bps(r[0]),
+      unwrapFeeBps: bps(r[1]),
+      maxClaimUnits: r[2],
+      dailyMintCapUnits: r[3],
+      minUnwrapUnits: r[4],
+    };
+    renderStatus();
   }
 
   async function api(path, opts) {
@@ -166,27 +300,47 @@
 
   function renderStatus() {
     var s = state.status;
+    var mm = mismatches();
     $("banner-api").hidden = state.apiOk;
-    $("banner-halted").hidden = !isHalted();
-    $("banner-mismatch").hidden = !addressMismatch();
-    if (isHalted() && s.halted.reason) $("halted-reason").textContent = "Reason: " + s.halted.reason + ".";
-    $("banner-preview").hidden = !(s && state.apiOk && !isHalted() && !(s.mode === "live" && s.depositsEnabled));
+    $("banner-mismatch").hidden = !mm.length;
+    $("mismatch-detail").textContent = mm.join("; ");
+    var pause = pauseText();
+    $("banner-paused").hidden = !pause;
+    if (pause) $("paused-detail").textContent = pause;
+    $("banner-preview").hidden = !(s && state.apiOk && !isHalted() && !mm.length && s.mode === "preview");
 
     var l = limits();
-    var conf = l.confirmations || 60;
+    var conf = l.confirmations;
     $("badge-conf").textContent = conf;
     $("w-conf").textContent = conf;
     document.querySelectorAll(".conf-text").forEach(function (n) { n.textContent = conf; });
-    $("badge-fee").textContent = pctText();
-    document.querySelectorAll(".fee-bps-text").forEach(function (n) { n.textContent = pctText(); });
+    $("badge-fee").textContent = feeBothText();
+    document.querySelectorAll(".fee-bps-text").forEach(function (n) { n.textContent = feeBothText(); });
+    document.querySelectorAll(".fee-wrap-text").forEach(function (n) { n.textContent = pctText("wrap"); });
+    var fromChain = state.chain.wrapFeeBps !== null && state.chain.unwrapFeeBps !== null;
+    $("fee-source").textContent = fromChain
+      ? "Read live from the contracts: wrap " + pctText("wrap") + " (PepWrapClaim.feeBps = " + feeBps("wrap") + "), unwrap " +
+        pctText("unwrap") + " (PepBridge.feeBps = " + feeBps("unwrap") + ")."
+      : "";
     if (l.minDepositUnits) $("w-min").textContent = fmt(l.minDepositUnits);
-    if (l.maxClaimUnits) $("w-max").textContent = fmt(l.maxClaimUnits);
-    if (l.minUnwrapUnits) $("u-min").textContent = fmt(l.minUnwrapUnits);
-    if (l.minDepositUnits && l.maxClaimUnits && l.minUnwrapUnits) {
+    // #u-min only exists until validateUnwrap() rewrites the estimate line (which then shows the minimum itself)
+    if (l.minUnwrapUnits !== null && $("u-min")) $("u-min").textContent = fmt(l.minUnwrapUnits);
+    $("w-max-text").textContent = l.maxClaimUnits ? ", maximum " + fmt(l.maxClaimUnits) + " PEP per deposit" : "";
+    $("deposit-max-text").textContent = l.maxClaimUnits ? " or above the maximum of " + fmt(l.maxClaimUnits) + " PEP" : "";
+    var rails = [];
+    if (l.maxClaimUnits) rails.push("at most " + fmt(l.maxClaimUnits) + " wPEP per deposit");
+    if (l.dailyMintCapUnits) rails.push("at most " + fmt(l.dailyMintCapUnits) + " wPEP minted per day for all users together");
+    $("rails-limits").textContent = rails.length ? ", " + rails.join(" and ") : "";
+    if (s && state.apiOk) {
+      var minDep = l.minDepositUnits ? fmt(l.minDepositUnits) : "10";
+      var minUnw = l.minUnwrapUnits !== null ? fmt(l.minUnwrapUnits) : "10";
       $("faq-limits").textContent =
-        "Minimum " + fmt(l.minDepositUnits) + " PEP and maximum " + fmt(l.maxClaimUnits) + " PEP per deposit" +
+        "Minimum " + minDep + " PEP per deposit" +
+        (l.maxClaimUnits ? " and maximum " + fmt(l.maxClaimUnits) + " PEP per deposit" : "") +
         (l.dailyMintCapUnits ? ", " + fmt(l.dailyMintCapUnits) + " wPEP minted per day for all users together" : "") +
-        ", minimum unwrap " + fmt(l.minUnwrapUnits) + " wPEP. Larger deposits are not lost but need a manual review.";
+        ", minimum unwrap " + minUnw + " wPEP." +
+        (l.maxClaimUnits ? " Smaller or larger deposits are not lost but need a manual review."
+          : " There is no maximum per deposit. Smaller deposits are not lost but need a manual review.");
     }
     renderCalc();
     renderContracts();
@@ -261,9 +415,9 @@
 
   function renderCalc() {
     var gross = BigInt($("calc-wrap").value) * 100000000n;
-    var fee = feeOf(gross);
+    var fee = feeOf(gross, "wrap");
     $("calc-wrap-out").textContent = fmt(gross - fee) + " wPEP";
-    $("calc-wrap-note").textContent = "Bridge fee " + pctText() + " = " + fmt(fee) + " wPEP. Plus BNB gas for the claim.";
+    $("calc-wrap-note").textContent = "Bridge fee " + pctText("wrap") + " = " + fmt(fee) + " wPEP. Plus BNB gas for the claim.";
   }
 
   /* ---------------- wallet ---------------- */
@@ -330,14 +484,18 @@
     var gb = $("get-address");
     gb.disabled = !(connected && depositsOpen()) || state.busy;
     var hint = $("wrap-hint");
+    var s = state.status;
     if (!state.apiOk) hint.textContent = "Bridge service unreachable – please try again later.";
-    else if (isHalted()) hint.textContent = "The bridge is paused. Deposits are closed until the check is finished.";
-    else if (!depositsOpen()) hint.textContent = "Deposits are not open yet (preview). Please do not send PEP anywhere.";
-    else if (!connected) hint.textContent = "Connect your wallet above first.";
+    else if (!s) hint.textContent = "Loading the bridge status…";
+    else if (addressMismatch()) hint.textContent = "All actions are switched off (contract mismatch, see the notice at the top).";
+    else if (isHalted()) hint.textContent = "The bridge is temporarily paused. Deposits are closed until it resumes.";
+    else if (s.mode !== "live") hint.textContent = "Deposits are not open yet. Please do not send PEP anywhere.";
+    else if (!depositsOpen()) hint.textContent = "New deposits are temporarily paused. Please do not send PEP until they reopen.";
+    else if (!connected) hint.textContent = "Connect your own wallet above first (not an exchange address).";
     else hint.textContent = "";
     $("unwrap-max").disabled = !(connected && state.wpepBalance && state.wpepBalance > 0n);
     validateUnwrap();
-    document.querySelectorAll("[data-claim]").forEach(function (b) { b.disabled = !actionsAllowed() || state.busy; });
+    document.querySelectorAll("[data-claim]").forEach(function (b) { b.disabled = !claimAllowed() || state.busy; });
   }
 
   /* ---------------- wrap ---------------- */
@@ -381,6 +539,18 @@
     var bal = $("unwrap-balance");
     if (state.wpepBalance !== null && state.wpepBalance !== undefined) bal.textContent = "Your balance: " + fmt(state.wpepBalance) + " wPEP";
     renderButtons();
+  }
+
+  /** A17: a claim button only for a voucher the service reports as redeemable. An explicit `claimable` field
+   * (on the voucher or the deposit) wins; without it only a signed, unclaimed, unexpired voucher of a deposit in
+   * state voucher_signed counts. Review states (orphan, reorged, over_cap, below_min) never get a button. */
+  function isClaimable(dep, v, now) {
+    if (!v || v.claimed) return false;
+    if (!v.signature || Number(v.deadline) < now) return false;
+    if (v.to && state.account && String(v.to).toLowerCase() !== state.account) return false; // voucher for another wallet
+    if (v.claimable === false || (dep && dep.claimable === false)) return false;
+    if (v.claimable === true || (dep && dep.claimable === true)) return true;
+    return !!dep && dep.status === "voucher_signed";
   }
 
   function card(kind) {
@@ -441,14 +611,15 @@
       if (expired) {
         c.appendChild(el("p", "wrap-hint wrap-hint--warn", "This voucher expired. A fresh voucher is issued automatically within a few minutes; the deposit can still be minted exactly once."));
       }
-      if (v && !v.claimed && !expired) {
+      if (isClaimable(dep, v, now)) {
         var act = el("div", "wrap-actions");
         var b = el("button", "btn btn-primary", "Claim " + fmt(v.netUnits) + " wPEP");
         b.setAttribute("data-claim", v.wrapId);
-        b.disabled = !actionsAllowed();
+        b.disabled = !claimAllowed();
         b.addEventListener("click", function () { claim(v, b, c); });
         act.appendChild(b);
         c.appendChild(act);
+        c.appendChild(el("p", "unwrap-note", "Claim with this wallet only. The voucher is bound to " + short(state.account) + " and cannot be redeemed by an exchange address."));
       }
       if (st === "claimed") {
         var act2 = el("div", "wrap-actions");
@@ -462,7 +633,7 @@
   }
 
   async function claim(v, btn, cardEl) {
-    if (!actionsAllowed() || !state.signer) return;
+    if (!claimAllowed() || !state.signer) return;
     var note = cardEl.querySelector(".pep-claim-note") || cardEl.appendChild(el("p", "unwrap-note pep-claim-note"));
     state.busy = true; renderButtons();
     try {
@@ -483,11 +654,18 @@
     }
   }
 
+  /** Manual «Add wPEP» button. The automatic offer on connect comes from the shared header (bloz-header.js, data-watch-token-*
+   * on its script tag, once per wallet); this button reuses the same helper so the remembered state stays in one place. */
   async function watchAsset() {
     try {
+      var t = typeof window.bzPageToken === "function" ? window.bzPageToken() : null;
+      if (t && String(t.address).toLowerCase() === PINNED.wPEP.toLowerCase() && typeof window.bzAddPageToken === "function") {
+        await window.bzAddPageToken();
+        return;
+      }
       await window.ethereum.request({
         method: "wallet_watchAsset",
-        params: { type: "ERC20", options: { address: contracts().wPEP, symbol: "wPEP", decimals: DECIMALS } },
+        params: { type: "ERC20", options: { address: contracts().wPEP, symbol: "wPEP", decimals: DECIMALS, image: WPEP_IMAGE } },
       });
     } catch (e) { /* user closed the dialog */ }
   }
@@ -504,7 +682,8 @@
   function validateUnwrap() {
     var u = unwrapInput();
     var est = $("unwrap-estimate");
-    var min = big(limits().minUnwrapUnits || 1000000000);
+    var mu = limits().minUnwrapUnits;
+    var min = mu !== null ? mu : 1000000000n;
     var amountOk = false;
     if ($("unwrap-amount").value.trim() === "") {
       est.textContent = "Minimum " + fmt(min) + " wPEP.";
@@ -519,8 +698,8 @@
       est.textContent = "More than your balance (" + fmt(state.wpepBalance) + " wPEP).";
       est.className = "unwrap-note pep-err";
     } else {
-      var fee = feeOf(u.amount);
-      est.textContent = "Bridge fee " + pctText() + " = " + fmt(fee) + " wPEP → you receive " + fmt(u.amount - fee) +
+      var fee = feeOf(u.amount, "unwrap");
+      est.textContent = "Bridge fee " + pctText("unwrap") + " = " + fmt(fee) + " wPEP → you receive " + fmt(u.amount - fee) +
         " PEP minus the Pepecoin network fee (usually well below 1 PEP).";
       est.className = "unwrap-note";
       amountOk = true;
@@ -529,7 +708,7 @@
     if (!u.addr) { hint.textContent = ""; hint.className = "unwrap-note"; }
     else if (u.check.valid) { hint.textContent = "✓ Valid Pepecoin address"; hint.className = "unwrap-note pep-ok"; }
     else { hint.textContent = u.check.reason; hint.className = "unwrap-note pep-err"; }
-    $("do-unwrap").disabled = !(state.account && amountOk && u.check.valid && actionsAllowed()) || state.busy;
+    $("do-unwrap").disabled = !(state.account && amountOk && u.check.valid && unwrapAllowed()) || state.busy;
     return amountOk && u.check.valid;
   }
 
@@ -541,7 +720,7 @@
   }
 
   async function doUnwrap() {
-    if (!validateUnwrap() || !actionsAllowed() || !state.signer) return;
+    if (!validateUnwrap() || !unwrapAllowed() || !state.signer) return;
     var u = unwrapInput();
     state.busy = true; renderButtons();
     try {
@@ -646,7 +825,9 @@
     renderCalc();
     loadStatus();
     loadReserve();
+    loadChain();
     setInterval(loadStatus, 30000);
+    setInterval(loadChain, 300000);
     setInterval(loadReserve, 60000);
     setInterval(refreshAccount, 20000);
   }
