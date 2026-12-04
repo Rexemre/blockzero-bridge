@@ -27,8 +27,12 @@ vermeiden (Name «Wrapped PEP (Pepecoin)», Logo/Text mit Pepecoin-Bezug, Hinwei
    `deposit_addresses`). PEP kennt kein Memo, darum Adresse je Nutzer.
 2. `DepositWatcher` liest `listsinceblock(cursor, 60)`. Cursor = nur der zurückgegebene `lastblock` (Lehre aus dem
    BLOZ-Cursor-Vorfall Aug 2026), unbestätigte Einzahlungen kommen so beim nächsten Lauf wieder.
-3. Ab 60 Bestätigungen (~1 h; 1-Minuten-Blöcke, Merged Mining) Status `confirmed`, dann signiert `VoucherIssuer` einen
-   EIP-712-Gutschein. Nutzer löst ihn selbst ein: `PepWrapClaim.claim(to, amount, pepTxid, vout, deadline, sig)`.
+3. Bestätigungen nach Betrag (Prüfung Runde 3, A8; PEP ist merge-gemined, ein grosser Parent-Pool kann viele Blöcke
+   umschreiben): unter 100 000 PEP 60 (~1 h), unter 1 Mio. 120, unter 10 Mio. 360, darüber 720 (~12 h), Env
+   `PEP_CONFIRMATION_TIERS`. Dann Status `confirmed`; unmittelbar vor der Signatur fragt `VoucherIssuer` die Einzahlung
+   frisch beim Knoten ab (Tiefe, Adresse/vout/Betrag, keine bestätigte Doppelausgabe, A13) und signiert nur, wenn der
+   Watcher in dieser Runde lief und die Geld-Prüfungen (unten) stimmen. Nutzer löst den EIP-712-Gutschein selbst ein:
+   `PepWrapClaim.claim(to, amount, pepTxid, vout, deadline, sig)`.
 4. `wrapId = keccak256(pepTxid, vout)`: ein Einzahlungs-Output kann on-chain höchstens einmal prägen, auch wenn die
    Datenbank verloren geht oder der Signer-Schlüssel leakt.
 
@@ -52,23 +56,44 @@ PEP-Netzgebühr der Auszahlung wird vom Auszahlbetrag abgezogen). Umsetzung im g
 - Unwrap: von 20 wPEP gehen 0,16 wPEP an `feeRecipient`, 19,84 werden verbrannt und als PEP ausgezahlt.
 - Gebühr bleibt so immer 1:1 gedeckt (Reserve = totalSupply), die Einnahme ist on-chain sichtbar (Ereignisse
   `WrapClaimed(..., fee)`, `UnwrapRequested(..., fee, ...)`). Abrundung zugunsten des Nutzers.
-- Änderung nur per Admin (= Timelock 48 h), harte Obergrenze 3 % im Vertrag. `feeRecipient` = Treasury-Safe.
-- Gilt die Gebühr zum Zeitpunkt des Einlösens (Timelock 48 h < Gutschein-Gültigkeit 72 h: eine Änderung ist vorher
-  öffentlich sichtbar).
+- Änderung durch `FEE_MANAGER_ROLE` **sofort**, ohne Timelock, Obergrenze im Vertrag nur 100 % (Marlon 04.12.2026,
+  so deployt; heute hält die Rolle Marlons MetaMask `0x0509…1117`, später der Safe). Die Gebühr steht nicht im
+  Gutschein: es gilt die Gebühr zum Zeitpunkt des Einlösens bzw. Unwraps.
+- Schutz ohne Neudeploy (Prüfung Runde 3, A7): der Relayer liest jede Runde `feeBps`/`feeRecipient` beider Verträge,
+  `claimSigner` und die Grenzen; weicht etwas von den erwarteten Werten ab (`PEP_EXPECTED_*`), hält er an und pausiert
+  `PepWrapClaim` und `PepBridge` automatisch. Eine gewollte Gebührenänderung braucht darum zuerst die neue Erwartung in
+  `/etc/wpep-relayer.env`.
 
 ## Sicherheitsarchitektur
 
 **BSC-Seite**
 - Admin aller drei Verträge = `TimelockController` (48 h), Vorschlagender/Ausführender = Safe-Multisig 2-von-3.
 - `WPEP`: Admin hat KEIN `MINTER_ROLE` (anders als wBLOZ). Einziger Minter = `PepWrapClaim`, vergeben per Timelock.
-- `PepWrapClaim`: Höchstbetrag je Gutschein + feste 24-h-Prägegrenze. Ein gestohlener Signer-Schlüssel kann rund um
-  einen Fensterwechsel bis zur doppelten Tagesgrenze prägen (Grenze darum auf die Hälfte des tragbaren Verlusts
-  setzen); Signer-Wechsel nur per Timelock.
-- Pausieren sofort (Safe + Ops-Schlüssel, `PAUSER_ROLE`), Entpausieren nur per Admin/Timelock.
+- `PepWrapClaim`: Höchstbetrag je Gutschein + feste 24-h-Prägegrenze. Marlon 04.12.2026: keine Grenzen je Einzahlung
+  und Tag, darum beide auf 2^128−1 Einheiten («unbegrenzt», kein Überlauf in `mintedInWindow + amount`). Damit ist der
+  Signer-Schlüssel ein unbegrenzter Präge-Schlüssel; Ersatz-Schutz siehe «Geld-Prüfungen». Signer-Wechsel per Admin.
+- Pausieren sofort (Safe + Pauser-Schlüssel des Relayers, `PAUSER_ROLE`), Entpausieren nur per Admin/Timelock.
+- Übergangsstand (Prüfung Runde 3, A1): Admin + Fee-Manager aller drei Verträge ist heute eine einzelne EOA (Marlons
+  MetaMask, deren Schlüssel auch als BLOZ-Operator auf dem VPS liegt). Ziel bleibt Timelock 48 h + Safe 2-von-3
+  (`scripts/pep/handover.ts`). Bis dahin meldet der Relayer jede `RoleGranted` für MINTER (ausser PepWrapClaim),
+  DEFAULT_ADMIN oder FEE_MANAGER an nicht erwartete Konten als Halt + Pause (bei MINTER inkl. wPEP-Transfers).
+
+**Geld-Prüfungen und automatischer Not-Aus (Relayer, Prüfung Runde 3, A3/A4/A6)**
+- Jedes `WrapClaimed` muss genau zum Gutschein passen (Status `voucher_signed`, Empfänger, Brutto-Betrag); sonst Halt.
+- Umlauf-Gleichung jede Runde, vor jedem Gutschein-Stapel und vor jeder einzelnen Auszahlung: wPEP `totalSupply` am
+  BSC-Cursor == Σ `WrapClaimed.amount` − Σ `UnwrapRequested.amount` aller Ereignisse bis zum Cursor (exakt; die
+  Gebühr bleibt auf beiden Seiten im Umlauf). Mehr Umlauf = ungedeckte Prägung → Halt + Pause inkl. wPEP.
+- Reserve: hot + kalt ≥ Verbindlichkeiten. Eine Unterschreitung stoppt Gutscheine/Auszahlungen sofort, zwei in Folge
+  (≈ 30 s) halten an und pausieren `PepWrapClaim` + `PepBridge`. Reserve unlesbar = keine Auszahlung.
+- Jeder Halt pausiert automatisch (Pauser-Schlüssel des Relayers). Live-Start nur mit Pauser-Schlüssel, der on-chain
+  `PAUSER_ROLE` auf `PepWrapClaim` hat und ≥ `PEP_PAUSER_MIN_BNB` hält; pep-health meldet crit, wenn das Gas knapp wird.
+- Grenze: liegt der VPS selbst in fremder Hand (Signer, Pauser, Hot-Wallet-Passphrase und Relayer am selben Ort), helfen
+  diese Prüfungen nicht; Schutz dann nur Kaltreserve 2-von-3, wenig PEP heiss und kein Liquiditätspool ohne Ja.
 
 **PEP-Seite (Verwahrung)**
-- Hot-Wallet = Knoten-Wallet auf dem VPS (Einzahladressen + Auszahlungs-Vorrat), vor Livegang `encryptwallet`.
-  Obergrenze z.B. 10 % der Reserve.
+- Hot-Wallet = Knoten-Wallet auf dem VPS (Einzahladressen + Auszahlungs-Vorrat), verschlüsselt seit 04.12.2026.
+  Obergrenze z.B. 20 % der Reserve (pep-health warnt). Noch nicht endgültige Einzahlungen (`seen`) zählen weder zur
+  Reserve noch zu den Verbindlichkeiten und werden während einer Auszahlung per `lockunspent` gesperrt (A14).
 - Kaltreserve = 2-von-3-P2SH-Multisig (`createmultisig`, Adresse beginnt mit «9»/«A»), Schlüssel getrennt: (1) PC
   `_privat` (DPAPI), (2) Tresor/offline bei Marlon, (3) macair. Überschuss wandert regelmässig von hot nach kalt;
   Nachfüllen aus kalt braucht 2 Unterschriften (`signrawtransaction` je Schlüssel, `pepecoin-tx`).

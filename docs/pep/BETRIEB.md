@@ -55,6 +55,20 @@ Timer sind keine Dauerprozesse; Stand: `systemctl list-timers 'pep-*'`. pep-heal
   HD-Wallet: auch ein älteres Backup nach der Verschlüsselung enthält alle späteren Einzahladressen (gleicher Seed),
   die DB-Zuordnung EVM ↔ Adresse steht aber nur im DB-Backup bzw. im Label `wpep-dep-<evm>` der Adresse.
 
+## Start-Sperren (Prüfung Runde 3)
+Der Relayer startet nicht, wenn: ein anderer `serve` dieselbe DB hält (Lease, A11; Herzschlag älter als 90 s wird
+übernommen), die DB zu einer anderen Kette/anderen Verträgen gehört (A12: Neudeploy = neue DB), die DB neu ist, die
+Wallet aber schon Buchungen hat (A20: Backup zurückspielen, nur nach bewusstem Neuaufbau einmal `PEP_INIT_DB=1`), oder
+im live-Modus Pauser-Schlüssel, `PAUSER_ROLE` auf `PepWrapClaim`, `PEP_PAUSER_MIN_BNB` oder der Signer fehlen (A6).
+`journalctl -u wpep-relayer -n 20` zeigt den Grund.
+
+## Automatischer Not-Aus
+Jeder Halt (Reorg nach Gutschein, unbekannter/abweichender Claim, Umlauf-Gleichung verletzt, Reserve zweimal unter
+den Verbindlichkeiten, unerwartete Gebühr/Signer/Grenze/Rolle) pausiert sofort `PepWrapClaim` und `PepBridge`; bei
+Hinweis auf ungedeckte Prägung zusätzlich `WPEP` (alle Transfers). Status: `/api/pep/status` → `halted`, `invariant`,
+`steps`, `pauser`; Prüfspur `audit_log`. Nach Klärung: Ursache beheben, `node dist/index.js unhalt "<Notiz>"`
+(setzt auch die Pause-Merker zurück), dann entpausiert der Admin die Verträge.
+
 ## Auszahlungen: held / needs_review
 - `held`: über Einzel-/Tagesgrenze oder 3 Fehlversuche ohne Wallet-Tx (z.B. «Transaction too large», weil die
   Hot-Wallet aus vielen kleinen Einzahlungen besteht). Prüfen, Ursache beheben, dann
@@ -65,7 +79,12 @@ Timer sind keine Dauerprozesse; Stand: `systemctl list-timers 'pep-*'`. pep-heal
   Wallet/Explorer prüfen, ob doch gezahlt wurde. `release` prüft vor dem Senden nochmals Kommentar und Adresse+Betrag,
   ersetzt aber nicht den Blick in die Wallet. Konfliktierte Tx: erst `abandontransaction` im Knoten, dann `release`.
 - Alarm `paidUnconfirmed` (pep-health crit): eine als `paid` markierte Auszahlung ist 30 min nach dem Senden noch
-  unbestätigt, konfliktiert oder der Wallet unbekannt. Tx im Explorer prüfen; nie blind neu senden.
+  unbestätigt, konfliktiert oder der Wallet unbekannt. Tx im Explorer prüfen; nie blind neu senden. PEP kennt kein
+  SegWit, eine Auszahl-Tx kann formbar sein (andere txid, gleicher Inhalt): immer nach Zieladresse + Betrag im Explorer
+  suchen, nie nur nach der txid (A18). Der Relayer holt vor jedem «bezahlt» die Bestätigungen frisch.
+- Ohne Auszahlgrenzen (Marlon 04.12.2026) wartet ein Unwrap, der grösser als der Hot-Saldo ist, auf Nachfüllen aus
+  kalt (`payout:funds`), kleinere dahinter werden weiter bezahlt (A16). Netzgebühr je Auszahlung steht im
+  `audit_log` (`payout_fee`); über `PEP_PAYOUT_MAX_FEE_UNITS` → `payout:fee_high` (A19, Knoten-Obergrenze `maxtxfee`).
 - UTXO-Konsolidierung: der regelmässige Sweep hot → kalt (`cold-reserve.py sweep`) fasst die vielen kleinen
   Einzahlungs-UTXOs zusammen; Nachfüllen aus kalt bringt wenige grosse UTXOs zurück. Darum bleiben grosse
   Auszahlungen klein genug für eine Transaktion.
@@ -111,10 +130,14 @@ Endzustand. Test: `npx hardhat --config hardhat.pep.config.ts test` (Datei `test
 4. Entpausieren auf BSC geht nur über den Admin (heute Marlons MetaMask, später Timelock).
 
 ## Go-live-Checkliste Stufe 5 (jeder Punkt mit Marlons Ja, wo Geld/Mainnet)
-- [ ] pep-health `overall: ok` über 24 h im Vorschaumodus, Backup-Timer gelaufen und abgeholt.
-- [ ] Kaltschlüssel erzeugt und verteilt (3 Orte), `cold-reserve.py setup`, Kaltadresse öffentlich auf der Seite.
-- [ ] Safe 2-von-3 angelegt, Timelock 48 h deployt (Gas), Handover-Transaktionen aus MetaMask gesendet, `verifyHandover`.
-- [ ] Pauser-Schlüssel für den Relayer (eigene Adresse, wenig BNB) per Admin als PAUSER auf PepWrapClaim.
-- [ ] Grenzen: `maxClaimAmount` 10 000 PEP, `dailyMintCap` 50 000 PEP (Vertrag) und Relayer-Auszahlgrenzen gesetzt.
-- [ ] Relayer auf `live` (Einzahlungen + Auszahlungen an), Probe mit kleinem Betrag hin und zurück.
-- [ ] Reserve-Nachweis auf bridge.bloz.org/pep zeigt hot + kalt ≥ wPEP-Menge.
+Marlon 04.12.2026 22:09: Mainnet ohne Grenzen je Einzahlung/Tag, nach unabhängiger Prüfung Runde 3.
+- [ ] Pauser-Schlüssel (eigene Adresse, ≥ 0,002 BNB) per Admin `grantRole(PAUSER_ROLE)` auf PepWrapClaim, PepBridge
+      und WPEP; Schlüssel nur im Tresor + `/etc/wpep-relayer.env` (`PEP_PAUSER_KEY`).
+- [ ] `setLimits(2^128−1, 2^128−1)` auf PepWrapClaim (unbegrenzt); im Env `PEP_MAX_CLAIM_UNITS`,
+      `PEP_PAYOUT_MAX_UNITS`, `PEP_PAYOUT_DAILY_UNITS` entfernen, `PEP_EXPECTED_*` setzen (Vorlage
+      `deploy/pep/wpep-relayer.env.example`).
+- [ ] `pepecoin.conf`: `paytxfee=0.01`, `maxtxfee=1.0`, Knoten neu starten.
+- [ ] Relayer auf `live` (Einzahlungen + Auszahlungen an, Signer-Schlüssel), Start-Sperren grün, Probe hin und zurück.
+- [ ] Reserve-Nachweis auf bridge.bloz.org/pep zeigt hot + kalt ≥ Verbindlichkeiten, pep-health `ok`.
+- [ ] Später: Kaltschlüssel 2-von-3 (`cold-reserve.py setup`), Safe 2-von-3 + Timelock 48 h (`handover.ts`), danach
+      `PEP_EXPECTED_ADMINS` um Timelock/Safe ergänzen.

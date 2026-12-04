@@ -27,9 +27,18 @@ Dienst `wpep-relayer` (`pep-relayer/`, systemd `deploy/pep/wpep-relayer.service`
               "dailyMintCapUnits": "5000000000000", "minUnwrapUnits": "1000000000" },
   "counts": { "deposits": { "seen": 1 }, "unwraps": { "paid": 3 } },
   "alerts": { "queuedOver1h": 0, "unwrapGap": null, "payoutWaitingFunds": null, "needsReview": 0, "held": 0,
-              "invalid": 0, "pauseNeeded": false, "paidUnconfirmed": null },
-  "lastCycle": "…", "ts": "…" }
+              "invalid": 0, "pauseNeeded": false, "paidUnconfirmed": null, "payoutBlocked": null,
+              "payoutFeeHigh": null, "reserveUnreadableSince": null, "undercoverCount": 0, "wpepPauseRequested": false },
+  "confirmationTiers": [{ "belowUnits": "10000000000000", "confirmations": 60 }, { "belowUnits": null, "confirmations": 720 }],
+  "lastCycle": "…", "pepLastPoll": "…",
+  "pauser": { "address": "0x…", "claimRole": true, "bridgeRole": true, "wpepRole": true, "bnbWei": "…", "at": "…" },
+  "steps": { "watcher": { "ok": true, "since": "…", "lastOk": "…", "error": null }, "bsc": { … }, "invariants": { … } },
+  "invariant": { "ok": true, "reason": null, "cursor": "…", "supplyAtCursor": "…", "explainedSupply": "…",
+                 "reserveUnits": "…", "liabilitiesUnits": "…", "ts": "…" },
+  "ts": "…" }
 ```
+Prüfung Runde 3: `steps` (je Relayer-Schritt Zustand seit wann), `invariant` (Umlauf-Gleichung + Reserve, A4),
+`pauser` (Not-Aus-Schlüssel, nur live) und `pepLastPoll` wertet pep-health als Stillstand/crit aus.
 `alerts` wertet `deploy/pep/pep-health.py` aus (needs_review, Lücke, pause_needed, queued > 1 h bei aktiven
 Auszahlungen → crit; `paidUnconfirmed` = ids bezahlter Unwraps, deren Tx 30 min nach dem Senden noch unbestätigt,
 konfliktiert oder unbekannt ist → crit; held, invalid, zu wenig Hot-Saldo → warn). `/status` und `/reserve` sind 15 s gecacht
@@ -66,10 +75,13 @@ nicht. Client-IP: Socket-Partner, `X-Forwarded-For` (letzter Eintrag) nur, wenn 
   "deposits": [{ "txid": "…", "vout": 0, "amountUnits": "…", "confirmations": 12, "required": 60,
                  "status": "seen|confirmed|voucher_signed|claimed|reorged|orphan|over_cap|below_min", "wrapId": "0x…" }],
   "vouchers": [{ "wrapId": "0x…", "to": "0x…", "amountUnits": "brutto", "feeUnits": "…", "netUnits": "…",
-                 "pepTxid": "0x…", "vout": 0, "deadline": 1796500000, "signature": "0x…", "claimed": false }],
+                 "pepTxid": "0x…", "vout": 0, "deadline": 1796500000, "signature": "0x…|null", "claimed": false,
+                 "claimable": true, "reason": "null|halted|deposit <status>" }],
   "unwraps": [{ "id": 0, "amountUnits": "netto", "feeUnits": "…", "pepAddress": "P…",
                 "status": "queued|paying|paid|held|invalid|needs_review", "pepTxid": "…|null", "evmTx": "0x…" }] }
 ```
+`signature` gibt es nur, solange der Gutschein einlösbar ist (`claimable`: Einzahlung `voucher_signed`, Relayer nicht
+angehalten; A17), sonst `null` mit Grund. `required` = nötige Bestätigungen für genau diesen Betrag (gestaffelt, A8).
 Einlösen: `PepWrapClaim.claim(to, amountUnits, pepTxid, vout, deadline, signature)` vom Konto `to` aus
 (der Vertrag zieht die Gebühr selbst ab). Abgelaufene, nicht eingelöste Gutscheine werden automatisch neu signiert.
 `below_min`: bestätigt, aber unter dem Mindestbetrag (Endzustand, kein Gutschein, keine Nachprüfung mehr; manuell).
