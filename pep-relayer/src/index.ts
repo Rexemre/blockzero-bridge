@@ -1,11 +1,14 @@
 import { mkdirSync } from "node:fs";
+import { hostname } from "node:os";
 import { dirname } from "node:path";
+import { formatEther } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { config } from "./config.js";
+import { parseTiers } from "./watcher.js";
 import { PepDb } from "./db.js";
 import { HttpPepRpc } from "./pep-rpc.js";
 import { ViemBscChain } from "./bsc.js";
-import { Relayer } from "./service.js";
+import { Relayer, startChecks } from "./service.js";
 import { createApi } from "./api.js";
 
 /**
@@ -39,6 +42,7 @@ function build(): Relayer {
     depositsEnabled: config.depositsEnabled,
     network: config.pep.network,
     confirmations: config.pep.confirmations,
+    tiers: parseTiers(config.pep.confirmationTiers),
     minDepositUnits: config.minDepositUnits,
     maxClaimUnits: config.bsc.maxClaimUnits,
     chainId: config.bsc.chainId,
@@ -56,16 +60,32 @@ function build(): Relayer {
     newAddressesPerIpHour: config.api.newAddressesPerIpHour,
     walletPassphrase: config.pep.walletPassphrase,
     unlockSeconds: config.pep.unlockSeconds,
+    expected: config.bsc.expected,
   });
 }
 
 async function serve(): Promise<void> {
   const relayer = build();
+  // A11: exactly one serve per DB (a second one would race the payout queue)
+  const owner = `${hostname()}:${process.pid}`;
+  const lease = relayer.db.acquireLease(owner);
+  if (!lease.ok) throw new Error(`refusing to start: another relayer (${lease.holder}) holds the DB lease (heartbeat ${lease.ageS}s ago)`);
+  try {
+    const pauser = await startChecks(relayer, {
+      mode: config.mode,
+      initDb: config.initDb,
+      pauserMinWei: config.bsc.pauserMinWei,
+      deployment: { chainId: config.bsc.chainId, wPEP: config.bsc.wPEP, pepWrapClaim: config.bsc.claimContract, pepBridge: config.bsc.bridgeContract },
+    });
+    if (pauser) console.log(`[wpep] pauser ${pauser.address}: PAUSER_ROLE claim=${pauser.claimRole} bridge=${pauser.bridgeRole} wpep=${pauser.wpepRole}, ${formatEther(pauser.bnbWei)} BNB`);
+  } catch (e) {
+    relayer.db.releaseLease(owner);
+    throw e;
+  }
   if (config.startHalted && relayer.db.halt("restore guard: PEP_START_HALTED (DB may be older than the wallet/chain)")) {
     console.error("[wpep] started HALTED (PEP_START_HALTED): reconcile, then `unhalt` and remove the flag");
   }
   console.log(`[wpep] mode=${config.mode} deposits=${relayer.depositsOpen} payouts=${config.payoutsEnabled} network=${config.pep.network} chain=${config.bsc.chainId} claim=${config.bsc.claimContract}`);
-  if (config.mode === "live" && !relayer.issuer) console.error("[wpep] live mode without PEP_CLAIM_SIGNER_KEY: no vouchers will be signed");
   // watch-only cold reserve (idempotent; no rescan, the cold addresses are fresh)
   for (const a of config.pep.coldAddresses) {
     await relayer.rpc.importAddress(a, "reserve-cold", false).catch((e) => console.error(`[wpep] importaddress ${a}: ${e.message}`));
@@ -83,6 +103,12 @@ async function serve(): Promise<void> {
 
   let lastErrors = "";
   while (!stopping) {
+    if (!relayer.db.renewLease(owner)) {
+      console.error("[wpep] DB lease lost to another process: stopping");
+      api.close();
+      process.exitCode = 3;
+      return;
+    }
     const log = await relayer.cycle();
     const errors = log.filter((s) => !s.ok).map((s) => `${s.step}: ${s.error}`).join(" | ");
     // log changes only (one line per state, not one per 15 s poll)
@@ -104,6 +130,7 @@ async function serve(): Promise<void> {
     }
     await new Promise((r) => setTimeout(r, config.pollMs));
   }
+  relayer.db.releaseLease(owner);
 }
 
 async function status(): Promise<void> {
@@ -149,6 +176,14 @@ async function health(): Promise<number> {
   out.bscCursor = db.getCursor("bsc_cursor");
   out.bscTip = db.getKv("bsc_tip");
   if ((out.lastCycleAgeS as number | null) === null || (out.lastCycleAgeS as number) > 300) alarms.push("relayer:stalled");
+  if ((out.pepPollAgeS as number | null) === null || (out.pepPollAgeS as number) > 300) alarms.push("pep_watcher:stalled");
+  const steps = db.steps();
+  out.steps = steps;
+  for (const [name, s] of Object.entries(steps)) {
+    if (!s.ok && Date.now() - Date.parse(s.since) > 900_000) alarms.push(`step:${name}:failing_15min`);
+  }
+  const inv = db.getKv("invariant");
+  out.invariant = inv ? JSON.parse(inv) : null;
   if ((out.bscCursorAgeS as number | null) !== null && (out.bscCursorAgeS as number) > 900) warns.push("bsc_cursor:stuck");
   const halt = db.haltState();
   out.halted = halt;
@@ -196,9 +231,8 @@ const run: Record<string, () => Promise<number | void>> = {
     if (!note) throw new Error('usage: unhalt "<why it is safe again>"');
     const db = new PepDb(config.dbPath);
     db.unhalt(note);
-    db.setKv("claim_pause_tx", "");
-    db.setKv("pause_needed", "");
-    console.log("halt cleared (PepWrapClaim stays paused until the admin unpauses it)");
+    for (const k of ["claim_pause_tx", "bridge_pause_tx", "wpep_pause_tx", "pause_needed", "pause_wpep", "undercover_count"]) db.setKv(k, "");
+    console.log("halt cleared (paused contracts stay paused until the admin unpauses them)");
   },
   "restore-guard": async () => {
     const block = Number(process.argv[3]);

@@ -96,6 +96,16 @@ CREATE TABLE IF NOT EXISTS unwraps (
 CREATE INDEX IF NOT EXISTS unwraps_user ON unwraps(user);
 CREATE INDEX IF NOT EXISTS unwraps_status ON unwraps(status);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- WrapClaimed events as seen on BSC (gross amount incl. fee = the supply increase), for the supply invariant (A4).
+CREATE TABLE IF NOT EXISTS claims (
+  wrap_id TEXT PRIMARY KEY,
+  to_address TEXT NOT NULL,
+  amount_units TEXT NOT NULL,
+  fee_units TEXT NOT NULL,
+  evm_tx TEXT NOT NULL,
+  bsc_block INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
 -- Append-only audit trail: every state change of a deposit, voucher or payout lands here.
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -209,6 +219,26 @@ export class PepDb {
     return this.db.prepare("SELECT * FROM deposits WHERE evm_address = ? ORDER BY first_seen").all(evmAddress.toLowerCase()) as DepositRow[];
   }
 
+  /** Records a WrapClaimed event once (idempotent on wrapId). Returns false if already recorded. */
+  recordClaim(c: { wrapId: string; to: string; amount: bigint; fee: bigint; evmTx: string; bscBlock: bigint }): boolean {
+    const r = this.db.prepare(
+      "INSERT OR IGNORE INTO claims (wrap_id, to_address, amount_units, fee_units, evm_tx, bsc_block, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    ).run(c.wrapId.toLowerCase(), c.to.toLowerCase(), c.amount.toString(), c.fee.toString(), c.evmTx, Number(c.bscBlock), this.now());
+    if (r.changes === 0) return false;
+    this.audit("claim_event", { wrapId: c.wrapId.toLowerCase(), to: c.to.toLowerCase(), amount: c.amount.toString(), fee: c.fee.toString(), evmTx: c.evmTx, bscBlock: Number(c.bscBlock) });
+    return true;
+  }
+
+  /**
+   * Supply the DB explains at BSC block `block`: Σ WrapClaimed.amount (gross; mints amount-fee to the user + fee to the
+   * fee recipient) − Σ UnwrapRequested.amount (net; PepBridge burns amount-fee and only transfers the fee). Exact.
+   */
+  explainedSupplyAt(block: bigint): bigint {
+    const c = this.db.prepare("SELECT amount_units FROM claims WHERE bsc_block <= ?").all(Number(block)) as { amount_units: string }[];
+    const u = this.db.prepare("SELECT amount_units FROM unwraps WHERE bsc_block <= ?").all(Number(block)) as { amount_units: string }[];
+    return c.reduce((a, r) => a + BigInt(r.amount_units), 0n) - u.reduce((a, r) => a + BigInt(r.amount_units), 0n);
+  }
+
   /** WrapClaimed seen on BSC (or claimed(wrapId) == true): final state of a deposit. */
   markClaimed(wrapId: string, evmTx: string | null): boolean {
     const d = this.depositByWrapId(wrapId);
@@ -248,6 +278,79 @@ export class PepDb {
        WHERE id = @id`,
     ).run({ status, txid: extra.pepTxid ?? null, error: extra.error ?? null, t, id, inc: extra.failedAttempt ? 1 : 0 });
     this.audit("unwrap_status", { id, from: prev.status, to: status, pepTxid: extra.pepTxid ?? prev.pep_txid, error: extra.error ?? null });
+  }
+
+  /**
+   * Atomic queued -> paying (audit A11): only one process / one loop iteration can take a row; false = someone else
+   * took it or its status changed meanwhile, do not send.
+   */
+  takeForPaying(id: number): boolean {
+    const t = this.now();
+    const r = this.db.prepare("UPDATE unwraps SET status = 'paying', paying_at = ?, updated_at = ?, error = NULL WHERE id = ? AND status = 'queued'").run(t, t, id);
+    if (r.changes !== 1) return false;
+    this.audit("unwrap_status", { id, from: "queued", to: "paying", pepTxid: null, error: null });
+    return true;
+  }
+
+  /**
+   * Single-instance lease for `serve` (audit A11): a second serve on the same DB refuses to start while the holder's
+   * heartbeat is fresh. Taken in one IMMEDIATE transaction, so two starts cannot both win.
+   */
+  acquireLease(owner: string, staleMs = 90_000, now = Date.now()): { ok: true } | { ok: false; holder: string; ageS: number } {
+    const tx = this.db.transaction(() => {
+      const cur = this.getKv("serve_lease");
+      if (cur) {
+        const l = JSON.parse(cur) as { owner: string; beat: number };
+        if (l.owner !== owner && now - l.beat < staleMs) return { ok: false as const, holder: l.owner, ageS: Math.round((now - l.beat) / 1000) };
+      }
+      this.setKv("serve_lease", JSON.stringify({ owner, beat: now }));
+      return { ok: true as const };
+    });
+    return tx.immediate();
+  }
+
+  /** Heartbeat; false = the lease was taken over (stale) by another process: stop at once. */
+  renewLease(owner: string, now = Date.now()): boolean {
+    const tx = this.db.transaction(() => {
+      const cur = this.getKv("serve_lease");
+      if (cur && (JSON.parse(cur) as { owner: string }).owner !== owner) return false;
+      this.setKv("serve_lease", JSON.stringify({ owner, beat: now }));
+      return true;
+    });
+    return tx.immediate();
+  }
+
+  releaseLease(owner: string): void {
+    const cur = this.getKv("serve_lease");
+    if (cur && (JSON.parse(cur) as { owner: string }).owner === owner) this.setKv("serve_lease", "");
+  }
+
+  /**
+   * Binds the DB to one deployment (audit A12): chainId + the three contract addresses are stored on first use;
+   * a different deployment later throws (a redeploy needs a new DB and a migration, see docs/pep/BETRIEB.md).
+   */
+  bindDeployment(d: { chainId: number; wPEP: string; pepWrapClaim: string; pepBridge: string }): void {
+    const want = JSON.stringify({ chainId: d.chainId, wPEP: d.wPEP.toLowerCase(), pepWrapClaim: d.pepWrapClaim.toLowerCase(), pepBridge: d.pepBridge.toLowerCase() });
+    const have = this.getKv("deployment");
+    if (!have) {
+      this.setKv("deployment", want);
+      this.audit("deployment_bound", JSON.parse(want));
+      return;
+    }
+    if (have !== want) throw new Error(`DB belongs to another deployment: DB ${have}, config ${want} (refusing to start)`);
+  }
+
+  /** Per-step status for the API / pep-health (audit A9): ok, since (ISO of the current state), last ok, last error. */
+  setStep(name: string, ok: boolean, error: string | null, nowIso = this.now()): void {
+    const prev = this.getKv(`step:${name}`);
+    const p = prev ? (JSON.parse(prev) as { ok: boolean; since: string; lastOk: string | null }) : null;
+    const since = p && p.ok === ok ? p.since : nowIso;
+    this.setKv(`step:${name}`, JSON.stringify({ ok, since, lastOk: ok ? nowIso : p?.lastOk ?? null, error: ok ? null : error }));
+  }
+
+  steps(): Record<string, { ok: boolean; since: string; lastOk: string | null; error: string | null }> {
+    const rows = this.db.prepare("SELECT key, value FROM kv WHERE key LIKE 'step:%'").all() as { key: string; value: string }[];
+    return Object.fromEntries(rows.map((r) => [r.key.slice(5), JSON.parse(r.value)]));
   }
 
   /** Operator release of a held / needs_review unwrap back into the payout queue (audited, attempts reset). */

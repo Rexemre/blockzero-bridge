@@ -51,7 +51,18 @@ class FakeNode implements PepRpc {
   async validateAddress(a: string) { return { isvalid: isValidPepAddress(a) }; }
   async listSinceBlock() { return { transactions: this.txs, lastblock: this.lastblock }; }
   async getConnectionCount() { return 8; }
-  async getTransaction(txid: string) { this.calls.push(`gettransaction ${txid.slice(0, 4)}`); return this.walletTxs.get(txid) ?? null; }
+  async getTransaction(txid: string) {
+    this.calls.push(`gettransaction ${txid.slice(0, 4)}`);
+    const w = this.walletTxs.get(txid);
+    if (w) return w;
+    // a tx in the current listing is known to the wallet with its receive outputs (like the real node)
+    const outs = this.txs.filter((t) => t.txid === txid);
+    if (!outs.length) return null;
+    return {
+      txid, amount: outs[0].amount, confirmations: outs[0].confirmations,
+      details: outs.map((t) => ({ address: t.address, category: t.category, amount: t.amount, vout: t.vout })),
+    };
+  }
   async sendToAddress(address: string, amount: string, comment: string) {
     this.calls.push(`send ${amount}`);
     if (this.encrypted && this.locked) throw new RpcError("sendtoaddress", -13, "Please enter the wallet passphrase");
@@ -59,17 +70,20 @@ class FakeNode implements PepRpc {
     const txid = `${(this.sent.length + 1).toString(16).padStart(2, "0")}`.repeat(32);
     this.sent.push({ address, amount, comment, txid });
     this.listed.push({ txid, category: "send", amount: -Number(amount), address, comment });
+    this.walletTxs.set(txid, { txid, amount: -Number(amount), confirmations: 0 });
     if (this.sendBehaviour === "timeout") throw new Error("fetch failed: socket hang up");
     return txid;
   }
   async listTransactions() { return this.listed; }
-  async getBalance() { return this.balance; }
+  /** hot balance: the test's own value + confirmed deposits of the current listing (like getbalance minconf 1) */
+  async getBalance() { return this.balance + this.txs.filter((t) => t.category === "receive" && t.confirmations >= 1).reduce((x, t) => x + Number(t.amount), 0); }
   async getWalletInfo() { return { balance: this.balance }; }
   async walletPassphrase(p: string) { this.calls.push("unlock"); if (p !== "pw") throw new RpcError("walletpassphrase", -14, "wrong"); this.locked = false; }
   async walletLock() { this.calls.push("lock"); this.locked = true; }
   async keypoolRefill() {}
   async importAddress() {}
-  async listUnspent() { return [{ address: P2SH, amount: 7, spendable: false, confirmations: 10 }]; }
+  coldAmount = 7;
+  async listUnspent() { return [{ address: P2SH, amount: this.coldAmount, spendable: false, confirmations: 10 }]; }
   async listUnspentAll() { return []; }
 }
 
@@ -94,7 +108,19 @@ class FakeChain implements BscChain {
   }
   async isClaimed(w: Hex) { return this.claimedOnChain.has(w); }
   async nextUnwrapId() { return this.next; }
-  async totalSupply() { return this.supply; }
+  /** Current supply = `supply` (as set by a test); at a block: claims - unwraps of the event stream (or an override). */
+  supplyAtOverride: bigint | null = null;
+  async totalSupply(block?: bigint) {
+    if (block === undefined) return this.supply;
+    if (this.supplyAtOverride !== null) return this.supplyAtOverride;
+    let s = 0n;
+    for (const e of [...this.pending, ...this.hidden]) {
+      if (e.block > block) continue;
+      if (e.kind === "claimed") s += e.amount;
+      if (e.kind === "unwrap") s -= e.amount;
+    }
+    return s;
+  }
   async limits(): Promise<ChainLimits> {
     return { feeBps: 80, maxClaimUnits: 10_000n * PEP, dailyMintCapUnits: 50_000n * PEP, minUnwrapUnits: 10n * PEP, claimPaused: this.paused, bridgePaused: false };
   }
@@ -290,13 +316,15 @@ test("payout limits: above per-unwrap max and above the 24 h ceiling -> held; lo
   assert.equal(db.getUnwrap(2)?.status, "paid");
   assert.equal(db.getUnwrap(3)?.status, "held");
 
+  // A16: an unwrap larger than the hot balance waits for a refill without blocking a smaller later one
   const s = setup();
-  s.node.balance = 10;
+  s.node.balance = 15;
+  s.node.coldAmount = 100;
   s.chain.pending = [unwrapEv(0n), unwrapEv(1n, { amount: 10n * PEP })];
   s.chain.next = 2n;
   await s.relayer.cycle();
   assert.equal(s.db.getUnwrap(0)?.status, "queued");
-  assert.equal(s.db.getUnwrap(1)?.status, "queued", "a smaller later unwrap does not overtake");
+  assert.equal(s.db.getUnwrap(1)?.status, "paid", "the smaller later unwrap is paid meanwhile");
   assert.match(s.db.getKv("payout_waiting_funds") ?? "", /unwrap 0/);
 });
 

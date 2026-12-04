@@ -117,9 +117,23 @@ export function createApi(relayer: Relayer, o: ApiOptions): Server {
         dailyMintCapUnits: l?.dailyMintCapUnits.toString() ?? null,
         minUnwrapUnits: l?.minUnwrapUnits.toString() ?? null,
       },
+      confirmationTiers: (relayer.o.tiers ?? []).map((t) => ({ belowUnits: t.belowUnits === null ? null : t.belowUnits.toString(), confirmations: t.confirmations })),
       counts: { deposits: db.countsByStatus("deposits"), unwraps: db.countsByStatus("unwraps") },
       alerts: alerts(),
       lastCycle: db.getKv("last_cycle"),
+      pepLastPoll: db.getKv("pep_last_poll"),
+      /** pauser key of the automatic emergency stop: address, roles, BNB (wei) */
+      pauser: (() => {
+        const v = db.getKv("pauser");
+        return v ? JSON.parse(v) : null;
+      })(),
+      /** per relayer step: ok, since (start of the current state), last ok, last error (audit A9) */
+      steps: db.steps(),
+      /** supply + reserve invariant of the last check (audit A4) */
+      invariant: (() => {
+        const v = db.getKv("invariant");
+        return v ? JSON.parse(v) : null;
+      })(),
       ts: new Date().toISOString(),
     };
   }
@@ -138,6 +152,12 @@ export function createApi(relayer: Relayer, o: ApiOptions): Server {
       pauseNeeded: db.getKv("pause_needed") === "1",
       /** ids of payouts still unconfirmed / conflicted 30 min after paying (last 24 h) */
       paidUnconfirmed: db.getKv("paid_unconfirmed") || null,
+      /** payouts stopped by the invariant preflight (reason) */
+      payoutBlocked: db.getKv("payout_blocked") || null,
+      payoutFeeHigh: db.getKv("payout_fee_high") || null,
+      reserveUnreadableSince: db.getKv("reserve_unreadable") || null,
+      undercoverCount: Number(db.getKv("undercover_count") || "0"),
+      wpepPauseRequested: db.getKv("pause_wpep") === "1",
     };
   }
 
@@ -173,15 +193,19 @@ export function createApi(relayer: Relayer, o: ApiOptions): Server {
       vout: d.vout,
       amountUnits: d.amount_units,
       confirmations: d.confirmations,
-      required: relayer.o.confirmations,
+      required: relayer.requiredConfirmations(d.amount_units),
       status: d.status,
       wrapId: d.wrap_id,
     }));
-    const claimedIds = new Set(db.depositsFor(evm).filter((d) => d.status === "claimed").map((d) => d.wrap_id));
+    const statusOf = new Map(db.depositsFor(evm).map((d) => [d.wrap_id, d.status]));
+    const halted = db.haltState().active;
     const feeBps = BigInt(relayer.limits?.feeBps ?? 0);
     const vouchers = db.vouchersFor(evm).map((v) => {
       const amount = BigInt(v.amount_units);
       const fee = (amount * feeBps) / 10_000n;
+      const st = statusOf.get(v.wrap_id);
+      // A17: a signature is handed out only while the deposit is voucher_signed and the relayer is not halted
+      const claimable = st === "voucher_signed" && !halted;
       return {
         wrapId: v.wrap_id,
         to: evm.toLowerCase(),
@@ -191,8 +215,10 @@ export function createApi(relayer: Relayer, o: ApiOptions): Server {
         pepTxid: `0x${v.txid}`,
         vout: v.vout,
         deadline: v.deadline,
-        signature: v.signature,
-        claimed: claimedIds.has(v.wrap_id),
+        signature: claimable ? v.signature : null,
+        claimed: st === "claimed",
+        claimable,
+        reason: claimable || st === "claimed" ? null : halted ? "halted" : `deposit ${st ?? "unknown"}`,
       };
     });
     const unwraps = db.unwrapsFor(evm).map((u) => ({
@@ -262,6 +288,7 @@ export function createApi(relayer: Relayer, o: ApiOptions): Server {
             pepAddress,
             evm: evm.toLowerCase(),
             confirmations: relayer.o.confirmations,
+            confirmationTiers: (relayer.o.tiers ?? []).map((t) => ({ belowUnits: t.belowUnits === null ? null : t.belowUnits.toString(), confirmations: t.confirmations })),
             minDepositUnits: relayer.o.minDepositUnits.toString(),
             maxClaimUnits: (relayer.limits && relayer.limits.maxClaimUnits < relayer.o.maxClaimUnits ? relayer.limits.maxClaimUnits : relayer.o.maxClaimUnits).toString(),
           }, origin);

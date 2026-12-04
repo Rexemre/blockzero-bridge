@@ -23,6 +23,12 @@ function list(name: string, fallback: string[]): string[] {
 
 const PEP = 100_000_000n;
 
+/**
+ * "No limit" (Marlon 04.12.2026: no per-deposit / per-day limits). Same value as the on-chain setLimits(maxClaim,
+ * dailyCap) of the live switch: 2^128 - 1 base units; mintedInWindow + amount stays far below 2^256 (no overflow).
+ */
+export const UNLIMITED = (1n << 128n) - 1n;
+
 /** BSC mainnet deployment of 04.12.2026 (deployments.pep.json); deploy blocks found via eth_getLogs on the constructor events. */
 export const MAINNET = {
   wPEP: "0xFb9E713401B7b9Eb60901e6528Cb59c1149Ccf3F",
@@ -49,6 +55,8 @@ export const config = {
     rpcPassword: process.env.PEP_RPC_PASSWORD ?? "",
     network: (process.env.PEP_NETWORK ?? "main") as "main" | "test" | "regtest",
     confirmations: num("PEP_CONFIRMATIONS", 60),
+    /** Depth by amount (audit A8), PEP amounts: below 100k 60, below 1M 120, below 10M 360, above 720. */
+    confirmationTiers: process.env.PEP_CONFIRMATION_TIERS ?? "100000:60,1000000:120,10000000:360,*:720",
     /** Optional: the hot wallet is encrypted; unlocked only for a payout / keypool refill. */
     walletPassphrase: process.env.PEP_WALLET_PASSPHRASE ?? "",
     unlockSeconds: num("PEP_WALLET_UNLOCK_SECONDS", 10),
@@ -74,17 +82,31 @@ export const config = {
     logChunkBlocks: big("BSC_LOG_CHUNK_BLOCKS", 2_000n),
     /** EIP-712 voucher signer; never the admin/multisig key. Only used in live mode. */
     signerKey: (process.env.PEP_CLAIM_SIGNER_KEY ?? "") as `0x${string}` | "",
-    /** Optional PAUSER_ROLE key: PepWrapClaim.pause() on reorg_after_voucher. Needs a little BNB. */
+    /** PAUSER_ROLE key: pauses on every halt. Mandatory in live mode (audit A6), with at least `pauserMinWei` BNB. */
     pauserKey: (process.env.PEP_PAUSER_KEY ?? "") as `0x${string}` | "",
-    maxClaimUnits: big("PEP_MAX_CLAIM_UNITS", 10_000n * PEP),
+    pauserMinWei: BigInt(Math.round(Number(process.env.PEP_PAUSER_MIN_BNB ?? "0.001") * 1e9)) * 1_000_000_000n,
+    /** Local ceiling on top of the contract's maxClaimAmount (read every cycle); default: none. */
+    maxClaimUnits: big("PEP_MAX_CLAIM_UNITS", UNLIMITED),
+    /**
+     * Governance watch (audit A1/A7): anything else on-chain halts + pauses. Admins = accounts allowed to receive
+     * DEFAULT_ADMIN / FEE_MANAGER (add the timelock/safe here before the handover).
+     */
+    expected: {
+      feeBps: num("PEP_EXPECTED_FEE_BPS", 80),
+      feeRecipient: (process.env.PEP_EXPECTED_FEE_RECIPIENT ?? "0x05099631D705210ab9B62fd696111A27446e1117").toLowerCase(),
+      admins: list("PEP_EXPECTED_ADMINS", ["0x05099631D705210ab9B62fd696111A27446e1117"]).map((a) => a.toLowerCase()),
+      /** Optional: halt if the on-chain maxClaimAmount / dailyMintCap rises above these (unset = not checked). */
+      maxClaimUnits: process.env.PEP_EXPECTED_MAX_CLAIM_UNITS ? BigInt(process.env.PEP_EXPECTED_MAX_CLAIM_UNITS) : null,
+      dailyCapUnits: process.env.PEP_EXPECTED_DAILY_CAP_UNITS ? BigInt(process.env.PEP_EXPECTED_DAILY_CAP_UNITS) : null,
+    },
     voucherValiditySeconds: num("PEP_VOUCHER_VALIDITY_SECONDS", 72 * 3600),
   },
   minDepositUnits: big("PEP_MIN_DEPOSIT_UNITS", 10n * PEP),
   payout: {
-    /** Unwraps above this are held for manual review. */
-    maxUnits: big("PEP_PAYOUT_MAX_UNITS", 10_000n * PEP),
-    /** Rolling 24 h payout ceiling; beyond it unwraps are held. */
-    dailyUnits: big("PEP_PAYOUT_DAILY_UNITS", 50_000n * PEP),
+    /** Unwraps above this are held for manual review (default: no limit, Marlon 04.12.2026). */
+    maxUnits: big("PEP_PAYOUT_MAX_UNITS", UNLIMITED),
+    /** Rolling 24 h payout ceiling; beyond it unwraps are held (default: no limit). */
+    dailyUnits: big("PEP_PAYOUT_DAILY_UNITS", UNLIMITED),
     /** Highest PEP network fee one payout can carry: tolerance of the address+amount payment match. */
     maxNetworkFeeUnits: big("PEP_PAYOUT_MAX_FEE_UNITS", 1n * PEP),
     /** Wallet sends up to this many hours before an unwrap row was created still count as its payment. */
@@ -101,6 +123,8 @@ export const config = {
   pollMs: num("PEP_POLL_MS", 15_000),
   /** Restore guard: start with the halt switch on (no vouchers, no payouts) until an operator checked the DB. */
   startHalted: flag("PEP_START_HALTED", false),
+  /** A20: allow `serve` to create a fresh DB although the wallet already has transactions (after a deliberate reset). */
+  initDb: flag("PEP_INIT_DB", false),
   dbPath: process.env.PEP_BRIDGE_DB_PATH ?? "data/wpep-bridge.db",
 };
 

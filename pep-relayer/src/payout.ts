@@ -1,5 +1,5 @@
 import type { PepDb, UnwrapRow } from "./db.js";
-import { pepToUnits, RpcError, unitsToPep, type PepRpc } from "./pep-rpc.js";
+import { absUnits, pepToUnits, RpcError, unitsToPep, type PepRpc } from "./pep-rpc.js";
 
 export interface PayoutConfig {
   enabled: boolean;
@@ -14,6 +14,13 @@ export interface PayoutConfig {
   maxNetworkFeeUnits?: bigint;
   /** Wallet sends this far before an unwrap's created_at still count as its payment (restored / rescanned rows). */
   matchWindowSeconds?: number;
+  /**
+   * Checked right before every single send (audit A4): supply invariant + reserve >= liabilities. A non-null answer
+   * (reason) stops the payout loop for this cycle; nothing is sent.
+   */
+  preflight?: () => Promise<string | null>;
+  /** Deposit outputs that are not final yet (seen / reorged): locked during a send so payouts never spend them (A14). */
+  unsettledOutputs?: () => { txid: string; vout: number }[];
 }
 
 export interface PayoutResult {
@@ -32,7 +39,7 @@ export const MAX_ATTEMPTS = 3;
 /** Node error codes after which sendtoaddress certainly created no transaction (checked before CreateTransaction). */
 const NO_TX_RETRY = new Set([-6, -13, -14]); // insufficient funds, unlock needed, wrong passphrase
 
-type PayOutcome = "paid" | "held" | "review" | "funds" | "stop" | "retry" | "invalid";
+type PayOutcome = "paid" | "held" | "review" | "funds" | "stop" | "retry" | "invalid" | "taken";
 
 /** A wallet send as seen in listtransactions (one entry per paid output). */
 export interface WalletSend {
@@ -73,7 +80,7 @@ export class PayoutWorker {
 
   constructor(private rpc: PepRpc, private db: PepDb, private cfg: PayoutConfig) {}
 
-  private static key(t: { txid?: string; category: string; address?: string; amount: number; comment?: string }): string {
+  private static key(t: { txid?: string; category: string; address?: string; amount: number | string; comment?: string }): string {
     return `${t.txid}|${t.category}|${t.address ?? ""}|${t.amount}|${t.comment ?? ""}`;
   }
 
@@ -104,7 +111,7 @@ export class PayoutWorker {
           fresh.push({
             txid: t.txid,
             address: t.address ?? "",
-            units: pepToUnits(Math.abs(t.amount)),
+            units: absUnits(t.amount),
             comment: t.comment ?? "",
             confirmations: t.confirmations ?? 0,
             time: t.time ?? 0,
@@ -154,12 +161,22 @@ export class PayoutWorker {
     return { send: candidates[0], how: "address_amount" };
   }
 
-  /** Apply a found payment to the row. */
-  private settle(u: UnwrapRow, found: { send: WalletSend; how: "comment" | "address_amount" }, context: string): "paid" | "review" {
-    if (found.send.confirmations < 0) {
+  /**
+   * Apply a found payment to the row. The confirmation count is fetched fresh (audit A18: the index value is frozen
+   * at indexing time, a tx conflicted / malleated since then must not be booked as paid without a look).
+   */
+  private async settle(u: UnwrapRow, found: { send: WalletSend; how: "comment" | "address_amount" }, context: string): Promise<"paid" | "review"> {
+    let conf = found.send.confirmations;
+    try {
+      const fresh = await this.rpc.getTransaction(found.send.txid);
+      conf = fresh ? fresh.confirmations : -1;
+    } catch {
+      // node hiccup: keep the indexed value; checkPaidConfirmations() watches every paid row for 24 h anyway
+    }
+    if (conf < 0) {
       this.db.setUnwrapStatus(u.id, "needs_review", {
         pepTxid: found.send.txid,
-        error: `payout tx ${found.send.txid} is conflicted (confirmations ${found.send.confirmations}); check before any resend`,
+        error: `payout tx ${found.send.txid} is conflicted or unknown (confirmations ${conf}); search by address+amount (malleability) before any resend`,
       });
       return "review";
     }
@@ -187,7 +204,7 @@ export class PayoutWorker {
       }
       const found = this.findPayment(u, stuck);
       if (found && found !== "ambiguous") {
-        if (this.settle(u, found, "payout_recovered") === "paid") recovered++;
+        if ((await this.settle(u, found, "payout_recovered")) === "paid") recovered++;
         else needsReview++;
       } else {
         this.db.setUnwrapStatus(u.id, "needs_review", {
@@ -251,7 +268,7 @@ export class PayoutWorker {
         continue;
       }
       if (found) {
-        if (this.settle(u, found, "payout_already_in_wallet") === "paid") res.recovered++;
+        if ((await this.settle(u, found, "payout_already_in_wallet")) === "paid") res.recovered++;
         else res.needsReview++;
         continue;
       }
@@ -267,10 +284,19 @@ export class PayoutWorker {
         continue;
       }
       if (balance < amount) {
-        // FIFO: wait for a refill from the cold reserve instead of letting later, smaller unwraps overtake
+        // A16: without payout limits one large unwrap must not block every later one: it waits for a refill from
+        // the cold reserve (stays queued, alarm payout:waiting_for_funds), smaller ones that fit are paid meanwhile
         res.waitingForFunds = true;
         this.db.setKv("payout_waiting_funds", `unwrap ${u.id} needs ${amount}, hot balance ${balance}`);
-        break;
+        continue;
+      }
+      if (this.cfg.preflight) {
+        const why = await this.cfg.preflight().catch((e) => `preflight failed: ${e instanceof Error ? e.message : e}`);
+        if (why) {
+          this.db.setKv("payout_blocked", why);
+          break;
+        }
+        this.db.setKv("payout_blocked", "");
       }
       const out = await this.pay(u, amount);
       if (out === "paid") {
@@ -283,7 +309,7 @@ export class PayoutWorker {
       } else if (out === "funds") {
         res.waitingForFunds = true;
         this.db.setKv("payout_waiting_funds", `unwrap ${u.id}: node reports insufficient funds`);
-        break;
+        continue;
       } else if (out === "stop") {
         break; // wallet/connection problem that concerns every payout: try again next cycle
       }
@@ -293,10 +319,33 @@ export class PayoutWorker {
     return res;
   }
 
-  private async pay(u: UnwrapRow, amount: bigint): Promise<PayOutcome> {
-    this.db.setUnwrapStatus(u.id, "paying");
-    let unlocked = false;
+  /** lockunspent for not yet final deposit outputs (A14); per output, an already spent one is simply skipped. */
+  private async lockUnsettled(unlock: boolean, outs: { txid: string; vout: number }[]): Promise<void> {
+    if (!this.rpc.lockUnspent || !outs.length) return;
+    for (const o of outs) await this.rpc.lockUnspent(unlock, [o]).catch(() => undefined);
+  }
+
+  /** Network fee of a fresh payout into the audit trail; above the match tolerance -> kv alarm (A19). */
+  private async auditFee(id: number, txid: string): Promise<void> {
     try {
+      const tx = await this.rpc.getTransaction(txid);
+      if (!tx || tx.fee === undefined) return;
+      const fee = absUnits(tx.fee);
+      this.db.audit("payout_fee", { id, pepTxid: txid, feeUnits: fee.toString() });
+      const max = this.cfg.maxNetworkFeeUnits ?? 100_000_000n;
+      if (fee > max) this.db.setKv("payout_fee_high", `unwrap ${id}: fee ${fee} > ${max} (tx ${txid})`);
+    } catch {
+      // informational only
+    }
+  }
+
+  private async pay(u: UnwrapRow, amount: bigint): Promise<PayOutcome> {
+    // A11: atomic queued -> paying; a second process (or a stale row) cannot take the same unwrap
+    if (!this.db.takeForPaying(u.id)) return "taken";
+    let unlocked = false;
+    const unsettled = this.cfg.unsettledOutputs ? this.cfg.unsettledOutputs() : [];
+    try {
+      await this.lockUnsettled(false, unsettled);
       if (this.cfg.walletPassphrase) {
         try {
           await this.rpc.walletPassphrase(this.cfg.walletPassphrase, this.cfg.unlockSeconds);
@@ -308,6 +357,7 @@ export class PayoutWorker {
       }
       const txid = await this.rpc.sendToAddress(u.pep_address, unitsToPep(amount), payoutComment(u.id));
       this.db.setUnwrapStatus(u.id, "paid", { pepTxid: txid });
+      await this.auditFee(u.id, txid);
       return "paid";
     } catch (e) {
       const msg = (e instanceof Error ? e.message : String(e)).slice(0, 300);
@@ -335,7 +385,7 @@ export class PayoutWorker {
       }
       if (send) {
         this.db.audit("payout_error_but_sent", { id: u.id, pepTxid: send.txid, error: msg });
-        return this.settle(u, { send, how: "comment" }, "payout_error_but_sent");
+        return await this.settle(u, { send, how: "comment" }, "payout_error_but_sent");
       }
       const attempts = (u.attempts ?? 0) + 1;
       if (attempts >= MAX_ATTEMPTS) {
@@ -346,6 +396,7 @@ export class PayoutWorker {
       return "retry";
     } finally {
       if (unlocked) await this.rpc.walletLock().catch(() => undefined);
+      await this.lockUnsettled(true, unsettled);
     }
   }
 }

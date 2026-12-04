@@ -67,7 +67,10 @@ class Node {
   }
   txs = new Map<string, any>();
   async getTransaction(txid: string) {
-    return this.txs.has(txid) ? this.txs.get(txid) : null;
+    if (this.txs.has(txid)) return this.txs.get(txid);
+    // like the real node: a tx in the wallet history is known to gettransaction
+    const l = this.listed.find((t: any) => t.txid === txid);
+    return l ? { txid, amount: l.amount, confirmations: l.confirmations ?? 0 } : null;
   }
 }
 
