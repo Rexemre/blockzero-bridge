@@ -74,7 +74,8 @@ def run(tmp: Path, conf: Path, port: int, services: dict, backup_epoch: int | No
         last.write_text(json.dumps({"epoch": backup_epoch}))
     env = {**os.environ, "PEP_HEALTH_ENV": str(tmp / "none.env"), "STATE_DIR": str(tmp / "state"),
            "PEP_CONF": str(conf), "PEP_API": f"http://127.0.0.1:{port}", "BACKUP_LAST": str(last),
-           "PEP_HEALTH_FAKE_SERVICES": json.dumps(services), "DISK_WARN_PCT": "100", "DISK_CRIT_PCT": "100", **EXTRA_ENV}
+           "PEP_HEALTH_FAKE_SERVICES": json.dumps(services), "DISK_WARN_PCT": "100", "DISK_CRIT_PCT": "100",
+           "PEP_HEALTH_FAKE_RESTART_LOG": str(tmp / "restarts-other.log"), "PEP_HEALTH_FAKE_JOURNAL": "0", **EXTRA_ENV}
     p = subprocess.run([sys.executable, str(HERE / "pep-health.py")], env=env, capture_output=True, text=True, timeout=60)
     assert p.returncode == 0, p.stderr
     return json.loads((tmp / "state" / "status.json").read_text())
@@ -164,6 +165,42 @@ def main() -> int:
         case("node down", lambda s: None, {"pepecoind": "failed", "wpep-relayer": "active"}, {"service:node": "crit"})
         case("no peers + old tip", lambda s: (s["rpc"].update(getconnectioncount=0),
              s["rpc"]["getblock"].update(time=NOW - 7200)), ok_svc, {"node:peers": "crit", "node:tip": "crit"})
+        # ---- audit A6/A9 (third review)
+        iso_ago = lambda s: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - s))
+        fresh = lambda s: s["status"].update(lastCycle=iso_ago(10), pepLastPoll=iso_ago(10))
+        case("fresh cycle + poll", fresh, ok_svc, {"relayer:stalled": "ok", "relayer:pep_poll": "ok"}, overall="ok")
+        sj = tmp / "state" / "state.json"  # earlier "API dead" case restarted already: start without cooldown
+        d = json.loads(sj.read_text())
+        d.pop("last_restart", None)
+        sj.write_text(json.dumps(d))
+        restart_log = tmp / "restarts.log"
+        EXTRA_ENV["PEP_HEALTH_FAKE_RESTART_LOG"] = str(restart_log)
+        case("cycle stalled -> crit + auto-restart", lambda s: s["status"].update(lastCycle=iso_ago(900), pepLastPoll=iso_ago(10)),
+             ok_svc, {"relayer:stalled": "crit"})
+        assert restart_log.read_text().count("restart") == 1, "one auto-restart"
+        case("still stalled within cooldown -> no 2nd restart", lambda s: s["status"].update(lastCycle=iso_ago(900), pepLastPoll=iso_ago(10)),
+             ok_svc, {"relayer:restart": "crit"})
+        assert restart_log.read_text().count("restart") == 1, "cooldown holds"
+        EXTRA_ENV.clear()
+        case("pep poll stalled", lambda s: s["status"].update(lastCycle=iso_ago(10), pepLastPoll=iso_ago(900)), ok_svc,
+             {"relayer:pep_poll": "crit"})
+        case("step failing > 15 min", lambda s: (fresh(s), s["status"].update(steps={"watcher": {"ok": False, "since": iso_ago(1200), "error": "rpc"}})),
+             ok_svc, {"relayer:step:watcher": "crit"})
+        case("step failing 2 min", lambda s: (fresh(s), s["status"].update(steps={"watcher": {"ok": False, "since": iso_ago(120), "error": "rpc"}})),
+             ok_svc, {"relayer:step:watcher": "ok"})
+        case("invariant not ok", lambda s: (fresh(s), s["status"].update(invariant={"ok": False, "reason": "reserve unreadable"})),
+             ok_svc, {"relayer:invariant": "warn"})
+        case("wpep pause requested", lambda s: (fresh(s), s["status"].update(alerts={"wpepPauseRequested": True})),
+             ok_svc, {"relayer:wpep_pause": "crit"})
+        live_ps = lambda wei, role=True: (lambda s: (fresh(s), s["status"].update(mode="live", pauser={"address": "0xp", "claimRole": role, "bnbWei": str(wei)})))
+        case("live: pauser ok", live_ps(10**16), ok_svc, {"pauser": "ok"})
+        case("live: pauser gas low", live_ps(10**14), ok_svc, {"pauser": "crit"})
+        case("live: pauser gas getting low", live_ps(2 * 10**15), ok_svc, {"pauser": "warn"})
+        case("live: pauser without role", live_ps(10**16, False), ok_svc, {"pauser": "crit"})
+        case("live: no pauser info", lambda s: (fresh(s), s["status"].update(mode="live")), ok_svc, {"pauser": "crit"})
+        EXTRA_ENV["PEP_HEALTH_FAKE_JOURNAL"] = "25"
+        case("journal flapping", fresh, ok_svc, {"relayer:journal": "warn"})
+        EXTRA_ENV.clear()
         case("backup old", lambda s: None, ok_svc, {"backup": "warn"}, backup=NOW - 30 * 3600)
         case("backup missing", lambda s: None, ok_svc, {"backup": "warn"}, backup=None)
         ev = (tmp / "state" / "events.jsonl").read_text().splitlines()

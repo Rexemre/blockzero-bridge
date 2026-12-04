@@ -13,3 +13,7 @@ rpcuser=wpepbridge
 # Wallet bleibt aktiv (Einzahladressen), wird vor Livegang verschluesselt
 disablewallet=0
 rpcpassword=CHANGE_ME_generated_on_server
+# Auszahlungen (audit A19, 04.12.2026): feste Gebuehr je kB wie der Knoten-Standard, harte Obergrenze je Transaktion.
+# maxtxfee = PEP_PAYOUT_MAX_FEE_UNITS (1 PEP): teurere Sendungen lehnt der Knoten ab (Relayer: Fehlversuch -> held).
+paytxfee=0.01
+maxtxfee=1.0

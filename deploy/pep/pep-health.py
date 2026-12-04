@@ -13,11 +13,20 @@ Checks (severity crit > warn > ok):
             one block); hot share above HOT_SHARE_WARN_PCT -> warn ("Sweep nach kalt")
   alerts    /api/pep/status alerts: needs_review / unwrap gap / pause needed / queued > 1 h (payouts on) -> crit;
             held / invalid / waiting for funds -> warn
+  stall     (audit A9) last relayer cycle or PEP deposit poll older than STALL_CRIT_S, a relayer step failing for
+            longer than STEP_FAIL_CRIT_MIN, reserve unreadable for 10 min -> crit; invariant not ok -> warn (the relayer
+            halts by itself on a real breach); wPEP pause requested -> crit
+  pauser    (audit A6) live: pauser key missing, without PAUSER_ROLE on PepWrapClaim or below PAUSER_MIN_BNB -> crit
+  journal   relayer "cycle issues" lines in the last 10 min above JOURNAL_ISSUES_WARN -> warn (flapping)
   backup    /var/backups/wpep/last.json younger than BACKUP_MAX_AGE_H
   system    disk usage
 
-It never sends funds, never pauses contracts and never writes into the relayer DB. No Telegram pushes (rule
-TELEGRAM_NUR_ANTWORTEN): Jarvis reads status.json over SSH.
+Auto-restart (like bridge-health): relayer API dead while the unit is active, or the cycle stalled -> one
+`systemctl restart wpep-relayer`, at most once per RESTART_COOLDOWN_MIN (AUTO_RESTART=0 switches it off). A restart
+never sends funds; the relayer's own checks (lease, deployment, invariants) run again at start.
+
+It never sends funds, never pauses contracts and never writes into the relayer DB (the relayer pauses by itself). No
+Telegram pushes (rule TELEGRAM_NUR_ANTWORTEN): Jarvis reads status.json over SSH (tools/bridgecheck.py, alarm route).
 
 Outputs (STATE_DIR, default /var/lib/pep-health):
   status.json   latest full result
@@ -87,6 +96,15 @@ HOT_SWEEP_MIN_UNITS = cfg("HOT_SWEEP_MIN_UNITS", 100_000 * 10**8)  # below this 
 # operator buffer: warn when reserve - liabilities falls below this (0 = off; set e.g. 20 PEP at go-live)
 MIN_SURPLUS_UNITS = int(float(cfg("MIN_SURPLUS_PEP", 0.0)) * 10**8)
 UNLOCK_WARN_S = cfg("UNLOCK_WARN_SECONDS", 120)
+STALL_CRIT_S = cfg("STALL_CRIT_S", 300)
+STEP_FAIL_CRIT_MIN = cfg("STEP_FAIL_CRIT_MIN", 15)
+PAUSER_MIN_WEI = int(float(cfg("PAUSER_MIN_BNB", 0.001)) * 10**18)
+JOURNAL_ISSUES_WARN = cfg("JOURNAL_ISSUES_WARN", 10)
+AUTO_RESTART = cfg("AUTO_RESTART", "1") == "1"
+RESTART_COOLDOWN_MIN = cfg("RESTART_COOLDOWN_MIN", 30)
+# Test hooks: number of "cycle issues" journal lines; file that records restarts instead of systemctl
+FAKE_JOURNAL = cfg("PEP_HEALTH_FAKE_JOURNAL", "")
+FAKE_RESTART_LOG = cfg("PEP_HEALTH_FAKE_RESTART_LOG", "")
 BACKUP_MAX_AGE_H = cfg("BACKUP_MAX_AGE_H", 26.0)
 DISK_WARN, DISK_CRIT = cfg("DISK_WARN_PCT", 88), cfg("DISK_CRIT_PCT", 95)
 REVIEW_WORDS = ("orphan", "over_cap", "reorg", "review", "held", "failed", "invalid")
@@ -123,6 +141,15 @@ def service_state(name: str) -> str:
     if kv.get("LoadState") == "not-found":
         return "missing"
     return kv.get("ActiveState", "unknown")
+
+
+def age_s(iso_ts) -> float | None:
+    if not iso_ts:
+        return None
+    try:
+        return NOW - datetime.fromisoformat(str(iso_ts).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 
 
 def get_json(path: str):
@@ -255,7 +282,95 @@ def check_relayer(r: Result, prev: dict, installed: bool) -> bool:
         r.add("payout:invalid", "warn", f"{al['invalid']} Unwrap(s) mit ungueltiger/eigener Zieladresse")
     if al.get("payoutWaitingFunds"):
         r.add("payout:funds", "warn", f"Hot-Wallet reicht nicht: {al['payoutWaitingFunds']} -> aus der Kaltreserve nachfuellen")
+    if al.get("payoutBlocked"):
+        r.add("payout:blocked", "warn", f"Auszahlungen gestoppt durch Vorpruefung: {al['payoutBlocked']}")
+    if al.get("payoutFeeHigh"):
+        r.add("payout:fee_high", "warn", f"Netzgebuehr ungewoehnlich hoch: {al['payoutFeeHigh']}")
+    if al.get("wpepPauseRequested"):
+        r.add("relayer:wpep_pause", "crit", "Hinweis auf ungedeckte Praegung: wPEP-Pause angefordert, sofort pruefen")
+    ru = age_s(al.get("reserveUnreadableSince"))
+    if ru is not None and ru > 600:
+        r.add("relayer:reserve_unreadable", "crit", f"Relayer kann die Reserve seit {int(ru / 60)} min nicht lesen: keine Auszahlungen")
+    check_stall(r, st)
+    check_pauser(r, st, live)
     return live
+
+
+def check_stall(r: Result, st: dict):
+    """A9: a relayer that answers its API but no longer works (same process) is caught here."""
+    cyc, poll = age_s(st.get("lastCycle")), age_s(st.get("pepLastPoll"))
+    r.metrics["last_cycle_age_s"] = None if cyc is None else int(cyc)
+    r.metrics["pep_poll_age_s"] = None if poll is None else int(poll)
+    if "lastCycle" in st and (cyc is None or cyc > STALL_CRIT_S):
+        r.add("relayer:stalled", "crit", f"letzte Relayer-Runde {'nie' if cyc is None else f'vor {int(cyc)} s'}")
+    if "pepLastPoll" in st and (poll is None or poll > STALL_CRIT_S):
+        r.add("relayer:pep_poll", "crit", f"PEP-Einzahlungen seit {'nie' if poll is None else f'{int(poll)} s'} nicht mehr abgefragt")
+    for name, s in (st.get("steps") or {}).items():
+        since = age_s(s.get("since"))
+        if not s.get("ok") and since is not None and since > STEP_FAIL_CRIT_MIN * 60:
+            r.add(f"relayer:step:{name}", "crit", f"Schritt {name} schlaegt seit {int(since / 60)} min fehl: {str(s.get('error'))[:120]}")
+    inv = st.get("invariant") or {}
+    if inv and not inv.get("ok"):
+        r.add("relayer:invariant", "warn", f"Pruefung Umlauf/Reserve nicht ok: {inv.get('reason')}")
+
+
+def check_pauser(r: Result, st: dict, live: bool):
+    ps = st.get("pauser")
+    if not live:
+        return
+    if not ps:
+        r.add("pauser", "crit", "Live ohne Pauser-Angaben: automatische Pause nicht gesichert")
+        return
+    wei = units(ps.get("bnbWei"))
+    r.metrics["pauser_bnb"] = round(wei / 10**18, 6)
+    if not ps.get("claimRole"):
+        r.add("pauser", "crit", f"Pauser {ps.get('address')} hat keine PAUSER_ROLE auf PepWrapClaim")
+    elif wei < PAUSER_MIN_WEI:
+        r.add("pauser", "crit", f"Pauser {ps.get('address')} hat nur {wei / 10**18:.6f} BNB Gas (Not-Aus braucht Gas)")
+    elif wei < 3 * PAUSER_MIN_WEI:
+        r.add("pauser", "warn", f"Pauser-Gas wird knapp: {wei / 10**18:.6f} BNB")
+
+
+def check_journal(r: Result, installed: bool):
+    if not installed:
+        return
+    if FAKE_JOURNAL != "":
+        n = int(FAKE_JOURNAL)
+    else:
+        try:
+            p = subprocess.run(["journalctl", "-u", RELAYER_SERVICE, "--since", "-10min", "-o", "cat", "--no-pager"],
+                               capture_output=True, text=True, timeout=20)
+            n = sum(1 for l in p.stdout.splitlines() if "cycle issues" in l)
+        except Exception:  # noqa: BLE001
+            return
+    r.metrics["journal_issues_10min"] = n
+    if n > JOURNAL_ISSUES_WARN:
+        r.add("relayer:journal", "warn", f"{n} wechselnde Fehlerzeilen in 10 min (Relayer flattert)")
+
+
+def maybe_restart(r: Result, prev: dict) -> float | None:
+    """Restart the relayer when its API is dead while the unit runs, or its cycle stalled. Returns the restart time."""
+    dead = "relayer:api" in r.checks and r.metrics.get("relayer_service") == "active"
+    stalled = "relayer:stalled" in r.checks
+    last = float(prev.get("last_restart") or 0)
+    if not (dead or stalled) or not AUTO_RESTART or DRY:
+        return None
+    if NOW - last < RESTART_COOLDOWN_MIN * 60:
+        r.add("relayer:restart", "crit", f"Relayer haengt, letzter Auto-Neustart vor {int((NOW - last) / 60)} min: Mensch noetig")
+        return None
+    why = "API tot" if dead else "Runde steht"
+    if FAKE_RESTART_LOG:
+        with open(FAKE_RESTART_LOG, "a") as f:
+            f.write(f"restart {RELAYER_SERVICE} {why}\n")
+    else:
+        try:
+            subprocess.run(["systemctl", "restart", RELAYER_SERVICE], capture_output=True, timeout=60)
+        except Exception as e:  # noqa: BLE001
+            r.add("relayer:restart", "crit", f"Auto-Neustart fehlgeschlagen ({str(e)[:60]})")
+            return None
+    event({"event": "restart", "key": "relayer", "reason": why})
+    r.metrics["auto_restart"] = why
+    return NOW
 
 
 def check_reserve(r: Result, installed: bool, prev: dict):
@@ -357,8 +472,10 @@ def main() -> int:
     if node_ok:
         check_node(r, live)
     check_reserve(r, installed, prev)
+    check_journal(r, installed)
     check_backup(r)
     check_system(r)
+    restarted = maybe_restart(r, prev)
 
     cursor_state = r.metrics.pop("_cursor", None)
     deficit_runs = r.metrics.pop("_deficit_runs", 0)
@@ -370,7 +487,8 @@ def main() -> int:
         return 0
     (STATE_DIR / "status.json").write_text(json.dumps(status, indent=2, ensure_ascii=False))
     (STATE_DIR / "state.json").write_text(json.dumps({"alarms": alarms, "cursor": cursor_state or prev.get("cursor"),
-                                                        "deficit_runs": deficit_runs}))
+                                                        "deficit_runs": deficit_runs,
+                                                        "last_restart": restarted or prev.get("last_restart")}))
     print(f"{overall}: " + "; ".join(f"{k}={v['severity']}" for k, v in r.checks.items()))
     return 0
 
