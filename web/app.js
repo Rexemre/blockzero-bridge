@@ -286,7 +286,8 @@
           },
         },
       });
-      if (!added) alert("Token import was cancelled in MetaMask.");
+      if (added) window.bzWblozMarkAdded?.(account);
+      else alert("Token import was cancelled in MetaMask.");
     } catch (e) {
       alert(e.message || "Could not add token. Import it manually: wBLOZ contract under Contracts (BSC) below, decimals 8.");
     }
