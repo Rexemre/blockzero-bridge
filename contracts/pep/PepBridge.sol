@@ -33,16 +33,18 @@ contract PepBridge is BridgeFee, Pausable, ReentrancyGuard {
         uint8 p2pkhVersion,
         uint8 p2shVersion,
         uint256 minUnwrap,
+        address feeManager,
         uint16 feeBps_,
         address feeRecipient_
     ) {
-        require(wPEPToken != address(0) && admin != address(0) && pauser != address(0), "zero addr");
+        require(wPEPToken != address(0) && admin != address(0) && pauser != address(0) && feeManager != address(0), "zero addr");
         wPEP = WPEP(wPEPToken);
         pubkeyVersion = p2pkhVersion;
         scriptVersion = p2shVersion;
         minUnwrapAmount = minUnwrap;
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
         _grantRole(PAUSER_ROLE, pauser);
+        _grantRole(FEE_MANAGER_ROLE, feeManager);
         _setFee(feeBps_, feeRecipient_);
     }
 

@@ -18,17 +18,17 @@ const ADDR = {
 };
 
 async function deploy() {
-  const [admin, pauser, signer, alice, bob, treasury] = await ethers.getSigners();
+  const [admin, pauser, signer, alice, bob, treasury, feeManager] = await ethers.getSigners();
   const wpep = await (await ethers.getContractFactory("WPEP")).deploy(admin.address, pauser.address);
   const claim = await (await ethers.getContractFactory("PepWrapClaim")).deploy(
     await wpep.getAddress(), signer.address, admin.address, pauser.address, 1000n * PEP, 5000n * PEP,
-    FEE_BPS, treasury.address,
+    feeManager.address, FEE_BPS, treasury.address,
   );
   const bridge = await (await ethers.getContractFactory("PepBridge")).deploy(
-    await wpep.getAddress(), admin.address, pauser.address, 56, 22, 10n * PEP, FEE_BPS, treasury.address,
+    await wpep.getAddress(), admin.address, pauser.address, 56, 22, 10n * PEP, feeManager.address, FEE_BPS, treasury.address,
   );
   await wpep.connect(admin).grantRole(await wpep.MINTER_ROLE(), await claim.getAddress());
-  return { wpep, claim, bridge, admin, pauser, signer, alice, bob, treasury };
+  return { wpep, claim, bridge, admin, pauser, signer, alice, bob, treasury, feeManager };
 }
 
 async function voucher(claim: any, signer: any, to: string, amount: bigint, txid: string, vout: number, deadline: number) {
@@ -169,15 +169,43 @@ describe("PepBridge", () => {
 });
 
 describe("Bridge fee", () => {
-  it("is capped at 3 % and only the admin can change it", async () => {
+  it("has 0.8 % default, rounds down, and only FEE_MANAGER_ROLE can change it", async () => {
     const { claim, bridge, admin, alice, treasury } = await deploy();
     expect(await claim.feeBps()).to.equal(80);
     expect(await bridge.feeOf(1000n)).to.equal(8n);
     expect(await bridge.feeOf(124n)).to.equal(0n); // rounds down in favour of the user
     await expect(bridge.connect(alice).setFee(0, treasury.address)).to.be.revertedWithCustomError(bridge, "AccessControlUnauthorizedAccount");
-    await expect(claim.connect(admin).setFee(301, treasury.address)).to.be.revertedWith("fee too high");
-    await claim.connect(admin).setFee(0, treasury.address);
-    expect(await claim.feeOf(10n ** 10n)).to.equal(0n);
+    // the (timelocked) default admin does not hold the fee role
+    await expect(claim.connect(admin).setFee(0, treasury.address)).to.be.revertedWithCustomError(claim, "AccessControlUnauthorizedAccount");
+  });
+
+  it("changes immediately (no timelock) and without a 3 % cap, on both contracts", async () => {
+    const { claim, bridge, feeManager, alice, treasury } = await deploy();
+    await expect(claim.connect(feeManager).setFee(5000, alice.address)).to.emit(claim, "FeeChanged").withArgs(5000, alice.address);
+    expect(await claim.feeBps()).to.equal(5000); // 50 %, effective in the same block
+    expect(await claim.feeRecipient()).to.equal(alice.address);
+    await bridge.connect(feeManager).setFee(10_000, treasury.address); // 100 %
+    expect(await bridge.feeOf(1000n)).to.equal(1000n);
+    await bridge.connect(feeManager).setFee(0, treasury.address);
+    expect(await bridge.feeOf(10n ** 10n)).to.equal(0n);
+  });
+
+  it("only rejects above 100 % (would underflow) and a zero recipient", async () => {
+    const { claim, feeManager, treasury } = await deploy();
+    await expect(claim.connect(feeManager).setFee(10_001, treasury.address)).to.be.revertedWith("fee above 100%");
+    await expect(claim.connect(feeManager).setFee(80, ethers.ZeroAddress)).to.be.revertedWith("zero addr");
+  });
+
+  it("a raised fee is applied to the next unwrap right away", async () => {
+    const { wpep, claim, bridge, signer, alice, feeManager, treasury } = await deploy();
+    const amount = 100n * PEP;
+    const dl = (await time.latest()) + 3600;
+    const sig = await voucher(claim, signer, alice.address, amount, VECTOR_TXID, VECTOR_VOUT, dl);
+    await claim.connect(alice).claim(alice.address, amount, VECTOR_TXID, VECTOR_VOUT, dl, sig);
+    await bridge.connect(feeManager).setFee(1000, treasury.address); // 10 %
+    await wpep.connect(alice).approve(await bridge.getAddress(), 20n * PEP);
+    await bridge.connect(alice).unwrap(20n * PEP, ADDR.p2pkh);
+    expect(await wpep.balanceOf(treasury.address)).to.equal(80_000_000n + 2n * PEP); // wrap fee 0.8 + 10 % of 20
   });
 });
 

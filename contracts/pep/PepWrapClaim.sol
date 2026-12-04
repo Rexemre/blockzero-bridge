@@ -46,15 +46,17 @@ contract PepWrapClaim is EIP712, BridgeFee, Pausable, ReentrancyGuard {
         address pauser,
         uint256 maxClaim,
         uint256 dailyCap,
+        address feeManager,
         uint16 feeBps_,
         address feeRecipient_
     ) EIP712("PepWrapClaim", "1") {
         require(wPEPToken != address(0) && signer != address(0), "zero addr");
-        require(admin != address(0) && pauser != address(0), "zero addr");
+        require(admin != address(0) && pauser != address(0) && feeManager != address(0), "zero addr");
         wPEP = WPEP(wPEPToken);
         claimSigner = signer;
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
         _grantRole(PAUSER_ROLE, pauser);
+        _grantRole(FEE_MANAGER_ROLE, feeManager);
         _setLimits(maxClaim, dailyCap);
         _setFee(feeBps_, feeRecipient_);
     }
