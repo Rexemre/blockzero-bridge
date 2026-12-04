@@ -42,6 +42,10 @@
     <strong>Preview – deposits are not open yet.</strong> This page shows the live contracts and the live reserve,
     but no deposit addresses are handed out. Please do not send PEP anywhere yet.
   </div>
+  <div id="banner-mismatch" class="pep-banner pep-banner--err" role="alert" hidden>
+    <strong>Contract mismatch.</strong> The bridge service reports contract addresses that differ from the ones published on this page.
+    All actions are switched off for your safety. Please report this in the Block Zero help centre.
+  </div>
   <div id="banner-api" class="pep-banner pep-banner--err" role="status" hidden>
     Bridge service unreachable right now. Actions are disabled; please try again in a few minutes.
   </div>
@@ -169,8 +173,9 @@
 
       <h3 class="pep-h3">Public reserve proof</h3>
       <dl id="reserve-dl" class="trust-dl"></dl>
-      <p class="fineprint">Formula: <code>hot wallet + cold reserve ≥ wPEP totalSupply</code>. The hot wallet also holds deposits
-        that are confirmed but not yet claimed, so the reserve can be higher than the supply. Compare
+      <p class="fineprint">Formula: <code>hot wallet + cold reserve ≥ wPEP totalSupply + open unwraps + deposits not yet minted</code>.
+        Open unwraps are wPEP already burned whose PEP is still being paid out; deposits not yet minted are PEP received for users
+        who have not claimed their wPEP yet. Both are owed to users, so they count like supply. Compare
         <a id="link-supply" href="https://bscscan.com/token/0xFb9E713401B7b9Eb60901e6528Cb59c1149Ccf3F" target="_blank" rel="noopener">wPEP totalSupply on BscScan</a>
         with the cold reserve address on a Pepecoin explorer (links above). <span id="reserve-note"></span></p>
     </section>
@@ -189,8 +194,10 @@
           and a minimum unwrap of 10 wPEP. Larger deposits are not lost but need a manual review.</p></details>
       <details><summary>What if something goes wrong?</summary>
         <p>Nothing is refunded automatically. Deposits that are too small, too large, sent to an unknown address or affected by a
-          Pepecoin chain reorganisation are held and reviewed by hand. If the bridge detects something unusual it pauses itself.
-          If your voucher expires before you claim, contact us with the Pepecoin transaction id; one deposit can be minted only once.</p></details>
+          Pepecoin chain reorganisation are held and reviewed by hand. If the bridge service detects something unusual (for example
+          a deposit that disappears after its voucher was issued) it stops issuing vouchers and payouts at once; pausing the
+          contracts on BSC is an operator action. If your voucher expires before you claim, a fresh voucher is issued
+          automatically within a few minutes; one deposit can be minted only once.</p></details>
       <details><summary>I do not see wPEP in MetaMask.</summary>
         <p>MetaMask does not show new tokens by itself. After your claim click <strong>Add wPEP to MetaMask</strong> (8 decimals).</p></details>
       <details><summary>Contact</summary>
@@ -206,9 +213,10 @@
 
   </main>
 
-  <script src="https://cdn.jsdelivr.net/npm/ethers@6.13.5/dist/ethers.umd.min.js"></script>
+  <!-- self-hosted, byte-identical to ethers@6.13.5 from npm (checked against the registry sha512) -->
+  <script src="./vendor/ethers-6.13.5.umd.min.js"></script>
   <script src="https://bloz.org/assets/bloz-header.js?v=33" defer></script>
   <script src="./pep-address.js?v=1"></script>
-  <script src="./pep.js?v=1"></script>
+  <script src="./pep.js?v=2"></script>
 </body>
 </html>

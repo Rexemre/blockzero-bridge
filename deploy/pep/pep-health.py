@@ -8,7 +8,11 @@ Checks (severity crit > warn > ok):
   relayer   /api/pep/status answers; halted -> crit; BSC cursor lag, cursor ahead of tip, cursor stuck
   review    deposits/unwraps that need a human (orphan, over_cap, reorged, reorg_after_voucher, needs_review, held,
             failed) -> warn
-  reserve   /api/pep/reserve: backed == false -> crit; hot share above HOT_SHARE_WARN_PCT -> warn ("Sweep nach kalt")
+  reserve   /api/pep/reserve: reserve below liabilities (totalSupply + open unwraps + unminted deposits) -> warn on
+            the first run, crit from the second run in a row (a sweep hot->cold or a fresh claim is in flight for
+            one block); hot share above HOT_SHARE_WARN_PCT -> warn ("Sweep nach kalt")
+  alerts    /api/pep/status alerts: needs_review / unwrap gap / pause needed / queued > 1 h (payouts on) -> crit;
+            held / invalid / waiting for funds -> warn
   backup    /var/backups/wpep/last.json younger than BACKUP_MAX_AGE_H
   system    disk usage
 
@@ -231,10 +235,26 @@ def check_relayer(r: Result, prev: dict, installed: bool) -> bool:
             pending.append(f"{key}={n}")
     if pending:
         r.add("relayer:review", "warn", "zu pruefen: " + ", ".join(pending))
+
+    al = st.get("alerts") or {}
+    if al.get("needsReview"):
+        r.add("payout:needs_review", "crit", f"{al['needsReview']} Auszahlung(en) unklar (needs_review): Wallet pruefen, nie doppelt zahlen")
+    if al.get("unwrapGap"):
+        r.add("bsc:unwrap_gap", "crit", f"Unwrap-IDs on-chain, aber nicht in der DB: {al['unwrapGap']}")
+    if al.get("pauseNeeded"):
+        r.add("relayer:pause_needed", "crit", "Angehalten, PepWrapClaim muss von Hand pausiert werden (kein Pauser-Schluessel)")
+    if al.get("queuedOver1h") and st.get("payoutsEnabled"):
+        r.add("payout:queued_over_1h", "crit", f"{al['queuedOver1h']} Unwrap(s) warten laenger als 1 h")
+    if al.get("held"):
+        r.add("payout:held", "warn", f"{al['held']} Unwrap(s) zurueckgehalten (Grenze/Fehlversuche): pruefen, dann release")
+    if al.get("invalid"):
+        r.add("payout:invalid", "warn", f"{al['invalid']} Unwrap(s) mit ungueltiger/eigener Zieladresse")
+    if al.get("payoutWaitingFunds"):
+        r.add("payout:funds", "warn", f"Hot-Wallet reicht nicht: {al['payoutWaitingFunds']} -> aus der Kaltreserve nachfuellen")
     return live
 
 
-def check_reserve(r: Result, installed: bool):
+def check_reserve(r: Result, installed: bool, prev: dict):
     try:
         rs = get_json("/api/pep/reserve")
     except Exception as e:  # noqa: BLE001
@@ -243,9 +263,17 @@ def check_reserve(r: Result, installed: bool):
         return
     hot, cold = units(rs.get("hotUnits")), units(rs.get("coldUnits"))
     reserve, supply = units(rs.get("reserveUnits")) or hot + cold, units(rs.get("totalSupplyUnits"))
-    r.metrics.update({"reserve_units": reserve, "supply_units": supply, "hot_units": hot, "cold_units": cold})
-    if rs.get("backed") is False or reserve < supply:
-        r.add("reserve:backed", "crit", f"Reserve {pep(reserve)} unter wPEP-Menge {pep(supply)}")
+    # older relayers had no liabilities field: fall back to the supply alone
+    liab = units(rs.get("liabilitiesUnits")) if rs.get("liabilitiesUnits") is not None else supply
+    r.metrics.update({"reserve_units": reserve, "supply_units": supply, "liabilities_units": liab, "hot_units": hot, "cold_units": cold})
+    if rs.get("backed") is False or reserve < liab:
+        runs = int(prev.get("deficit_runs") or 0) + 1
+        r.metrics["_deficit_runs"] = runs
+        sev = "crit" if runs >= 2 else "warn"
+        r.add("reserve:backed", sev, f"Reserve {pep(reserve)} unter Verbindlichkeiten {pep(liab)} (wPEP {pep(supply)}), "
+              f"{runs}. Lauf in Folge" + ("" if runs >= 2 else " (Sweep/Claim unterwegs? naechster Lauf entscheidet)"))
+    else:
+        r.metrics["_deficit_runs"] = 0
     if reserve >= HOT_SWEEP_MIN_UNITS and reserve > 0:
         share = 100.0 * hot / reserve
         r.metrics["hot_share_pct"] = round(share, 1)
@@ -319,11 +347,12 @@ def main() -> int:
     live = check_relayer(r, prev, installed)
     if node_ok:
         check_node(r, live)
-    check_reserve(r, installed)
+    check_reserve(r, installed, prev)
     check_backup(r)
     check_system(r)
 
     cursor_state = r.metrics.pop("_cursor", None)
+    deficit_runs = r.metrics.pop("_deficit_runs", 0)
     overall = max((c["severity"] for c in r.checks.values()), key=RANK.get, default="ok")
     alarms = process_alarms(r, prev)
     status = {"ts": iso(), "overall": overall, "checks": r.checks, "metrics": r.metrics}
@@ -331,7 +360,8 @@ def main() -> int:
         print(json.dumps(status, indent=2, ensure_ascii=False))
         return 0
     (STATE_DIR / "status.json").write_text(json.dumps(status, indent=2, ensure_ascii=False))
-    (STATE_DIR / "state.json").write_text(json.dumps({"alarms": alarms, "cursor": cursor_state or prev.get("cursor")}))
+    (STATE_DIR / "state.json").write_text(json.dumps({"alarms": alarms, "cursor": cursor_state or prev.get("cursor"),
+                                                        "deficit_runs": deficit_runs}))
     print(f"{overall}: " + "; ".join(f"{k}={v['severity']}" for k, v in r.checks.items()))
     return 0
 

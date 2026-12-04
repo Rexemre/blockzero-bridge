@@ -10,6 +10,20 @@ import { RateLimited, type Relayer } from "./service.js";
 export interface ApiOptions {
   allowedOrigins: string[];
   payoutsEnabled: boolean;
+  /** /status and /reserve are cached this long (each call hits the node and BSC RPCs). */
+  cacheMs?: number;
+}
+
+/** Client IP: the socket peer, or the X-Forwarded-For hop added by Caddy when the peer is the local proxy. */
+export function clientIp(req: IncomingMessage): string {
+  const peer = (req.socket.remoteAddress ?? "").replace(/^::ffff:/, "");
+  const local = peer === "127.0.0.1" || peer === "::1";
+  const xff = req.headers["x-forwarded-for"];
+  if (local && typeof xff === "string" && xff.trim()) {
+    const hops = xff.split(",").map((h) => h.trim()).filter(Boolean);
+    return hops[hops.length - 1] ?? peer; // the last hop is the one our own proxy appended
+  }
+  return peer;
 }
 
 const MAX_BODY = 4096;
@@ -94,8 +108,24 @@ export function createApi(relayer: Relayer, o: ApiOptions): Server {
         minUnwrapUnits: l?.minUnwrapUnits.toString() ?? null,
       },
       counts: { deposits: db.countsByStatus("deposits"), unwraps: db.countsByStatus("unwraps") },
+      alerts: alerts(),
       lastCycle: db.getKv("last_cycle"),
       ts: new Date().toISOString(),
+    };
+  }
+
+  /** Operational alarms for pep-health (same rules as `index.ts health`). */
+  function alerts() {
+    const u = db.countsByStatus("unwraps");
+    const queuedOver1h = db.unwrapsByStatus("queued").filter((x) => Date.now() - Date.parse(x.created_at) > 3600_000).length;
+    return {
+      queuedOver1h,
+      unwrapGap: db.getKv("unwrap_gap") || null,
+      payoutWaitingFunds: db.getKv("payout_waiting_funds") || null,
+      needsReview: u.needs_review ?? 0,
+      held: u.held ?? 0,
+      invalid: u.invalid ?? 0,
+      pauseNeeded: db.getKv("pause_needed") === "1",
     };
   }
 
@@ -108,12 +138,16 @@ export function createApi(relayer: Relayer, o: ApiOptions): Server {
       coldUnits: r.coldUnits.toString(),
       reserveUnits: reserveUnits.toString(),
       totalSupplyUnits: r.totalSupplyUnits.toString(),
-      backed: reserveUnits >= r.totalSupplyUnits,
-      surplusUnits: (reserveUnits - r.totalSupplyUnits).toString(),
+      openUnwrapUnits: r.openUnwrapUnits.toString(),
+      openVoucherUnits: r.openVoucherUnits.toString(),
+      liabilitiesUnits: r.liabilitiesUnits.toString(),
+      backed: reserveUnits >= r.liabilitiesUnits,
+      surplusUnits: (reserveUnits - r.liabilitiesUnits).toString(),
       coldAddresses: relayer.o.coldAddresses,
       reserveNote:
         "Custodial: the PEP backing wPEP is held by Block Zero (node hot wallet + 2-of-3 multisig cold reserve). " +
-        "Reserve counts confirmed PEP only; totalSupply is read live from the wPEP contract on BSC.",
+        "Reserve counts confirmed PEP only; liabilities = wPEP totalSupply (read live on BSC) + PEP owed for burned, " +
+        "not yet paid unwraps + PEP received but not minted yet (confirmed deposits and unclaimed vouchers).",
     };
   }
 
@@ -157,6 +191,17 @@ export function createApi(relayer: Relayer, o: ApiOptions): Server {
     return { depositAddress: db.depositAddressFor(evm), deposits, vouchers, unwraps };
   }
 
+  const cacheMs = o.cacheMs ?? 15_000;
+  const cache = new Map<string, { at: number; body: Promise<unknown> }>();
+  function cached(key: string, fn: () => Promise<unknown>): Promise<unknown> {
+    const hit = cache.get(key);
+    if (hit && Date.now() - hit.at < cacheMs) return hit.body;
+    const body = fn();
+    cache.set(key, { at: Date.now(), body });
+    body.catch(() => cache.delete(key)); // never cache a failure
+    return body;
+  }
+
   return createServer(async (req, res) => {
     const reqOrigin = (req.headers.origin as string | undefined) ?? null;
     const origin = reqOrigin && o.allowedOrigins.includes(reqOrigin) ? reqOrigin : null;
@@ -167,8 +212,8 @@ export function createApi(relayer: Relayer, o: ApiOptions): Server {
         res.writeHead(204, origin ? { "access-control-allow-origin": origin, "access-control-allow-methods": "GET, POST", "access-control-allow-headers": "content-type", vary: "Origin" } : {});
         return res.end();
       }
-      if (req.method === "GET" && path === "/api/pep/status") return send(res, 200, await status(), origin);
-      if (req.method === "GET" && path === "/api/pep/reserve") return send(res, 200, await reserve(), origin);
+      if (req.method === "GET" && path === "/api/pep/status") return send(res, 200, await cached("status", status), origin);
+      if (req.method === "GET" && path === "/api/pep/reserve") return send(res, 200, await cached("reserve", reserve), origin);
       if (req.method === "GET" && path === "/api/pep/validate-address") {
         const a = (url.searchParams.get("address") ?? "").trim();
         const reason = addressReason(a, net);
@@ -196,7 +241,7 @@ export function createApi(relayer: Relayer, o: ApiOptions): Server {
           return send(res, 403, { error: db.haltState().active ? "halted" : "deposits_disabled" }, origin);
         }
         try {
-          const pepAddress = await relayer.depositAddress(evm);
+          const pepAddress = await relayer.depositAddress(evm, new Date(), clientIp(req));
           return send(res, 200, {
             pepAddress,
             evm: evm.toLowerCase(),

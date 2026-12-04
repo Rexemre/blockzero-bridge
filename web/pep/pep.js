@@ -101,13 +101,16 @@
     return s.length > 18 ? s.slice(0, 10) + "…" + s.slice(-6) : s;
   }
 
+  /** Always the pinned addresses: the API is only compared against them, never trusted for where to send a tx. */
   function contracts() {
+    return { wPEP: FALLBACK.wPEP, pepWrapClaim: FALLBACK.pepWrapClaim, pepBridge: FALLBACK.pepBridge };
+  }
+
+  function addressMismatch() {
     var b = (state.status && state.status.bsc) || {};
-    return {
-      wPEP: b.wPEP || FALLBACK.wPEP,
-      pepWrapClaim: b.pepWrapClaim || FALLBACK.pepWrapClaim,
-      pepBridge: b.pepBridge || FALLBACK.pepBridge,
-    };
+    return ["wPEP", "pepWrapClaim", "pepBridge"].some(function (k) {
+      return b[k] && String(b[k]).toLowerCase() !== FALLBACK[k].toLowerCase();
+    });
   }
 
   function limits() {
@@ -120,11 +123,11 @@
 
   function depositsOpen() {
     var s = state.status;
-    return !!(s && s.mode === "live" && s.depositsEnabled && !isHalted() && state.apiOk);
+    return !!(s && s.mode === "live" && s.depositsEnabled && !isHalted() && state.apiOk && !addressMismatch());
   }
 
   function actionsAllowed() {
-    return !!(state.status && state.apiOk && !isHalted());
+    return !!(state.status && state.apiOk && !isHalted() && !addressMismatch());
   }
 
   async function api(path, opts) {
@@ -165,6 +168,7 @@
     var s = state.status;
     $("banner-api").hidden = state.apiOk;
     $("banner-halted").hidden = !isHalted();
+    $("banner-mismatch").hidden = !addressMismatch();
     if (isHalted() && s.halted.reason) $("halted-reason").textContent = "Reason: " + s.halted.reason + ".";
     $("banner-preview").hidden = !(s && state.apiOk && !isHalted() && !(s.mode === "live" && s.depositsEnabled));
 
@@ -190,6 +194,10 @@
     renderButtons();
   }
 
+  function liabilities(r) {
+    return r.liabilitiesUnits != null ? r.liabilitiesUnits : r.totalSupplyUnits;
+  }
+
   function renderReserve() {
     var r = state.reserve;
     var line = $("reserves");
@@ -205,8 +213,8 @@
     var light = el("span", "pep-light " + (r.backed ? "pep-light--ok" : "pep-light--err"));
     line.appendChild(light);
     line.appendChild(document.createTextNode(
-      "Reserve " + fmt(r.reserveUnits) + " PEP · wPEP supply " + fmt(r.totalSupplyUnits) + " · " + (r.backed ? "fully backed" : "NOT fully backed")));
-    badge.textContent = r.backed ? "✓ Fully backed" : "⚠ Reserve below supply";
+      "Reserve " + fmt(r.reserveUnits) + " PEP · owed to users " + fmt(liabilities(r)) + " · " + (r.backed ? "fully backed" : "NOT fully backed")));
+    badge.textContent = r.backed ? "✓ Fully backed" : "⚠ Reserve below what is owed";
     badge.className = "hero-badge " + (r.backed ? "ok" : "");
 
     function row(label, value, href) {
@@ -223,8 +231,11 @@
     row("Cold reserve (2-of-3)", fmt(r.coldUnits) + " PEP");
     row("Total reserve", fmt(r.reserveUnits) + " PEP");
     row("wPEP totalSupply", fmt(r.totalSupplyUnits) + " wPEP", "https://bscscan.com/token/" + contracts().wPEP);
+    row("Open unwraps (burned, PEP being paid)", fmt(r.openUnwrapUnits || "0") + " PEP");
+    row("Deposits not yet minted", fmt(r.openVoucherUnits || "0") + " PEP");
+    row("Owed to users in total", fmt(liabilities(r)) + " PEP");
     row("Surplus", fmt(r.surplusUnits) + " PEP");
-    row("Status", r.backed ? "Fully backed" : "Reserve below supply – bridge should pause");
+    row("Status", r.backed ? "Fully backed" : "Reserve below what is owed – bridge should pause");
     (r.coldAddresses || []).forEach(function (a) { row("Cold reserve address", a, PEP_EXPLORER_ADDR + encodeURIComponent(a)); });
     row("Measured", r.ts ? new Date(r.ts).toLocaleString() : "–");
     $("reserve-note").textContent = r.reserveNote || "";

@@ -1,7 +1,7 @@
 import { expect } from "chai";
 import { ethers } from "hardhat";
 import { time } from "@nomicfoundation/hardhat-network-helpers";
-import { handoverCalls, verifyHandover } from "../../scripts/pep/handover";
+import { handoverCalls, verifyHandover, verifyTimelock } from "../../scripts/pep/handover";
 
 const PEP = 10n ** 8n;
 const DELAY = 48n * 3600n;
@@ -36,6 +36,29 @@ async function viaTimelock(tl: any, safe: any, target: any, fn: string, args: un
 }
 
 describe("Role handover to Safe + 48 h timelock", () => {
+  it("verifyTimelock accepts a Safe-only timelock and rejects extra admins, proposers and short delays", async () => {
+    const [admin, , , safe, , outsider] = await ethers.getSigners();
+    const F = await ethers.getContractFactory("TimelockControllerHarness");
+    const good = await F.deploy(DELAY, [safe.address], [safe.address], ethers.ZeroAddress);
+    await verifyTimelock(good, safe.address);
+    const openExec = await F.deploy(DELAY, [safe.address], [ethers.ZeroAddress], ethers.ZeroAddress);
+    await verifyTimelock(openExec, safe.address);
+    const withAdmin = await F.deploy(DELAY, [safe.address], [safe.address], admin.address);
+    await expect(verifyTimelock(withAdmin, safe.address)).to.be.rejectedWith(/extra timelock admin/);
+    // the extra admin can really bypass the Safe: it makes itself proposer
+    await withAdmin.connect(admin).grantRole(await withAdmin.PROPOSER_ROLE(), outsider.address);
+    await expect(verifyTimelock(withAdmin, safe.address)).to.be.rejectedWith(/extra timelock admin|proposers/);
+    const twoProposers = await F.deploy(DELAY, [safe.address, outsider.address], [safe.address], ethers.ZeroAddress);
+    await expect(verifyTimelock(twoProposers, safe.address)).to.be.rejectedWith(/proposers must be exactly the Safe/);
+    const short = await F.deploy(3600, [safe.address], [safe.address], ethers.ZeroAddress);
+    await expect(verifyTimelock(short, safe.address)).to.be.rejectedWith(/< 48 h/);
+    // an admin that renounced is fine again
+    await withAdmin.connect(admin).revokeRole(await withAdmin.PROPOSER_ROLE(), outsider.address);
+    await withAdmin.connect(admin).revokeRole(await withAdmin.CANCELLER_ROLE(), outsider.address).catch(() => undefined);
+    await withAdmin.connect(admin).renounceRole(await withAdmin.DEFAULT_ADMIN_ROLE(), admin.address);
+    await verifyTimelock(withAdmin, safe.address);
+  });
+
   it("moves every admin/fee role and leaves the interim admin without rights", async () => {
     const { wpep, claim, bridge, tl, admin, safe, calls } = await setup();
     expect(calls.length).to.equal(15);

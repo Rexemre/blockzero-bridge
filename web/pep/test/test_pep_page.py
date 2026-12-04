@@ -36,8 +36,9 @@ STATUS_BASE = {
     "counts": {}, "ts": "2026-12-04T20:00:00Z",
 }
 RESERVE = {"ts": "2026-12-04T20:00:00Z", "hotUnits": str(120 * P), "coldUnits": str(900 * P),
-           "reserveUnits": str(1020 * P), "totalSupplyUnits": str(1000 * P), "backed": True,
-           "surplusUnits": str(20 * P), "coldAddresses": ["9vyUZPmoRMWFCUXmm5qgw7NPX5b4aiRABc"],
+           "reserveUnits": str(1020 * P), "totalSupplyUnits": str(1000 * P), "openUnwrapUnits": str(5 * P),
+           "openVoucherUnits": str(10 * P), "liabilitiesUnits": str(1015 * P), "backed": True,
+           "surplusUnits": str(5 * P), "coldAddresses": ["9vyUZPmoRMWFCUXmm5qgw7NPX5b4aiRABc"],
            "reserveNote": "Hot wallet includes 20 PEP confirmed but not yet claimed."}
 TX1, TX2, TX3 = "ab" * 32, "cd" * 32, "ef" * 32
 ACCOUNT = {
@@ -274,6 +275,41 @@ def main():
             page.screenshot(path=str(SHOT_DIR / f"halted-{tag}.png"), full_page=False)
             check(not errors, f"halted {tag}: no console errors {errors}")
             ctx.close()
+
+        # 3b) reserve proof counts what is owed (supply + open unwraps + unminted deposits)
+        ctx, page, errors = open_case(browser, base, "liab", STATUS_BASE)
+        dl = page.inner_text("#reserve-dl")
+        check("Owed to users in total" in dl and "1,015" in dl, f"reserve: liabilities row {dl[:200]!r}")
+        check("owed to users 1,015" in page.inner_text("#reserves"), "reserve: hero line compares with liabilities")
+        check("open unwraps" in page.inner_text("#custody").lower(), "reserve: formula mentions open unwraps")
+        faq = " ".join(page.text_content("#faq").split())
+        check("issued automatically" in faq and "contact us with the Pepecoin" not in faq, "faq: expired voucher text matches the relayer")
+        check("pauses itself" not in faq, "faq: no claim that the contracts pause themselves")
+        ctx.close()
+        under = dict(RESERVE, backed=False, liabilitiesUnits=str(1100 * P), surplusUnits=str(-80 * P))
+        ctx, page, errors = open_case(browser, base, "under", STATUS_BASE, reserve=under)
+        check("NOT fully backed" in page.inner_text("#reserves"), "reserve: deficit against liabilities shown")
+        ctx.close()
+
+        # 3c) API reports other contract addresses than the pinned ones -> everything off
+        evil = json.loads(json.dumps(live))
+        evil["bsc"]["pepBridge"] = "0x000000000000000000000000000000000000dEaD"
+        ctx, page, errors = open_case(browser, base, "mismatch", evil, wallet=True)
+        check(page.is_visible("#banner-mismatch"), "mismatch: red banner")
+        check(page.is_disabled("#get-address"), "mismatch: deposit disabled")
+        check(page.is_disabled("#do-unwrap"), "mismatch: unwrap disabled")
+        check(all(page.locator("[data-claim]").nth(i).is_disabled() for i in range(page.locator("[data-claim]").count())), "mismatch: claim disabled")
+        ctx.close()
+
+        # 3d) ethers is self-hosted: no request to a CDN at all
+        reqs = []
+        ctx, page, errors = open_case(browser, base, "nocdn", STATUS_BASE)
+        page.on("request", lambda r: reqs.append(r.url))
+        page.reload()
+        page.wait_for_timeout(800)
+        check(not any("jsdelivr" in u for u in reqs), "ethers: no CDN request")
+        check(page.evaluate("typeof ethers !== 'undefined' && ethers.version") == "6.13.5", "ethers: vendored 6.13.5 loaded")
+        ctx.close()
 
         # 4) API down
         ctx = browser.new_context(viewport={"width": 1280, "height": 900})

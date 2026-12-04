@@ -91,9 +91,12 @@ export const config = {
     port: num("PEP_API_PORT", 3020),
     /** New deposit addresses per rolling hour (all users together); protects the keypool. */
     newAddressesPerHour: num("PEP_NEW_ADDRESSES_PER_HOUR", 60),
+    newAddressesPerIpHour: num("PEP_NEW_ADDRESSES_PER_IP_HOUR", 5),
     allowedOrigins: list("PEP_ALLOWED_ORIGINS", ["https://bridge.bloz.org"]),
   },
   pollMs: num("PEP_POLL_MS", 15_000),
+  /** Restore guard: start with the halt switch on (no vouchers, no payouts) until an operator checked the DB. */
+  startHalted: flag("PEP_START_HALTED", false),
   dbPath: process.env.PEP_BRIDGE_DB_PATH ?? "data/wpep-bridge.db",
 };
 

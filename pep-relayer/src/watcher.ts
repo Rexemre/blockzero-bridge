@@ -84,9 +84,10 @@ export class DepositWatcher {
       if (!existing) {
         const evm = this.db.evmFor(tx.address);
         const amount = pepToUnits(tx.amount);
-        let status: "seen" | "confirmed" | "orphan" | "over_cap" = conf >= this.cfg.confirmations ? "confirmed" : "seen";
+        let status: "seen" | "confirmed" | "orphan" | "over_cap" | "below_min" = conf >= this.cfg.confirmations ? "confirmed" : "seen";
         if (!evm) status = "orphan";
         else if (amount > this.cfg.maxClaimUnits) status = "over_cap";
+        else if (status === "confirmed" && amount < this.cfg.minDepositUnits) status = "below_min";
         this.db.insertDeposit({
           txid: tx.txid,
           vout: tx.vout,
@@ -136,16 +137,21 @@ export class DepositWatcher {
   /** seen/confirmed/reorged transitions for a deposit without a voucher. */
   private applyDepth(existing: DepositRow, conf: number, res: PollResult): void {
     const { txid, vout } = existing;
-    if (existing.status === "confirmed" && conf < this.cfg.confirmations) {
+    if (existing.status === "confirmed" && conf >= this.cfg.confirmations && BigInt(existing.amount_units) < this.cfg.minDepositUnits) {
+      this.db.updateDeposit(txid, vout, conf, "below_min"); // rows from before below_min existed
+    } else if (existing.status === "confirmed" && conf < this.cfg.confirmations) {
       // reorged back into the mempool / shallower chain before a voucher was signed
       this.db.updateDeposit(txid, vout, conf, "seen");
       res.reorged++;
     } else if (existing.status === "seen" && conf >= this.cfg.confirmations) {
-      this.db.updateDeposit(txid, vout, conf, "confirmed");
-      res.confirmed++;
+      // dust below the minimum ends in below_min (final: no voucher, no further gettransaction re-checks)
+      const final = BigInt(existing.amount_units) < this.cfg.minDepositUnits ? "below_min" : "confirmed";
+      this.db.updateDeposit(txid, vout, conf, final);
+      if (final === "confirmed") res.confirmed++;
     } else if (existing.status === "reorged" && conf >= 0) {
       // came back into the best chain
-      this.db.updateDeposit(txid, vout, conf, conf >= this.cfg.confirmations ? "confirmed" : "seen");
+      const deep = conf >= this.cfg.confirmations;
+      this.db.updateDeposit(txid, vout, conf, !deep ? "seen" : BigInt(existing.amount_units) < this.cfg.minDepositUnits ? "below_min" : "confirmed");
     } else if (existing.confirmations !== conf) {
       this.db.updateDeposit(txid, vout, conf, existing.status);
     }

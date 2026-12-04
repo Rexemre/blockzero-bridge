@@ -1,9 +1,25 @@
-# bridge.bloz.org — BLOZ ↔ wBLOZ relayer + UI
+# bridge.bloz.org — BLOZ ↔ wBLOZ bridge UI + API
 # DNS: A record bridge.bloz.org -> 217.160.46.61
 
 bridge.bloz.org {
 	encode zstd gzip
-	reverse_proxy 127.0.0.1:3010
+
+	# wPEP relayer (pep-relayer, 127.0.0.1:3020; preview since 04.12.2026) - must come before the BLOZ /api/* block
+	handle /api/pep/* {
+		reverse_proxy 127.0.0.1:3020
+	}
+
+	# API (relayer on :3010 — 502 until service is configured)
+	handle /api/* {
+		reverse_proxy 127.0.0.1:3010
+	}
+
+	# Static UI (always available)
+	handle {
+		root * /opt/blockzero-bridge/web
+		file_server
+		try_files {path} {path}index.html {path}/index.html /index.html
+	}
 
 	log {
 		output file /var/log/caddy/blockzero-bridge.log {

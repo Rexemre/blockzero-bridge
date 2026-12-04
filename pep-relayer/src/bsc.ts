@@ -61,7 +61,8 @@ export interface BscChain {
   /** UnwrapRequested logs for specific ids (gap recovery), searched in [from, to]. */
   unwrapLogs(ids: bigint[], from: bigint, to: bigint): Promise<BridgeEvent[]>;
   isClaimed(wrapId: Hex): Promise<boolean>;
-  nextUnwrapId(): Promise<bigint>;
+  /** At `blockNumber` (the scan cursor) so unwraps above the scanned range are not mistaken for a gap. */
+  nextUnwrapId(blockNumber?: bigint): Promise<bigint>;
   totalSupply(): Promise<bigint>;
   limits(): Promise<ChainLimits>;
   /** Sends PepWrapClaim.pause() with the pauser key; returns the tx hash, or null without a key. */
@@ -239,15 +240,15 @@ export class ViemBscChain implements BscChain {
     return this.decode(logs as Log[]);
   }
 
-  private read<T>(address: `0x${string}`, abi: any, functionName: string, args: unknown[] = []): Promise<T> {
-    return this.pool.call(functionName, (r) => r.client.readContract({ address, abi, functionName, args }) as Promise<T>);
+  private read<T>(address: `0x${string}`, abi: any, functionName: string, args: unknown[] = [], blockNumber?: bigint): Promise<T> {
+    return this.pool.call(functionName, (r) => r.client.readContract({ address, abi, functionName, args, blockNumber }) as Promise<T>);
   }
 
   isClaimed(wrapId: Hex) {
     return this.read<boolean>(this.p.claimContract, CLAIM_ABI, "claimed", [wrapId]);
   }
-  nextUnwrapId() {
-    return this.read<bigint>(this.p.bridgeContract, BRIDGE_ABI, "nextUnwrapId");
+  nextUnwrapId(blockNumber?: bigint) {
+    return this.read<bigint>(this.p.bridgeContract, BRIDGE_ABI, "nextUnwrapId", [], blockNumber);
   }
   totalSupply() {
     return this.read<bigint>(this.p.wPEP, WPEP_ABI, "totalSupply");
@@ -351,6 +352,10 @@ export class BscScanner {
       if (!v.isvalid) {
         status = "invalid";
         error = "node validateaddress: invalid";
+      } else if (v.ismine || v.iswatchonly) {
+        // a bridge-owned address (deposit address, cold reserve): paying there would strand the user's PEP with us
+        status = "invalid";
+        error = "destination is a bridge-owned address";
       }
     }
     const inserted = this.db.insertUnwrap({
@@ -380,7 +385,12 @@ export class BscScanner {
     const cur = this.cursor();
     // only compare once the scan has caught up, otherwise unscanned events look like a gap
     if (cur === null || cur < target - this.p.chunkBlocks) return;
-    const next = await this.chain.nextUnwrapId();
+    let next: bigint;
+    try {
+      next = await this.chain.nextUnwrapId(cur);
+    } catch {
+      return; // state at the cursor block not served (pruned RPC while catching up): check again next poll
+    }
     const missing: bigint[] = [];
     for (let id = 0n; id < next; id++) if (!this.db.getUnwrap(Number(id))) missing.push(id);
     if (!missing.length) {

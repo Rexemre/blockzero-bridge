@@ -23,6 +23,8 @@ export interface RelayerOptions {
   payout: PayoutConfig;
   coldAddresses: string[];
   newAddressesPerHour: number;
+  /** New deposit addresses per client IP and hour (on top of the global limit). */
+  newAddressesPerIpHour?: number;
   walletPassphrase: string;
   unlockSeconds: number;
 }
@@ -43,6 +45,9 @@ export class Relayer {
   limits: ChainLimits | null = null;
   lastCycle: StepLog[] = [];
   private pausing = false;
+  /** Serializes deposit-address creation: limit check, getnewaddress and insert run as one unit (no parallel bypass). */
+  private addrLock: Promise<unknown> = Promise.resolve();
+  private ipCreations = new Map<string, number[]>();
 
   constructor(readonly rpc: PepRpc, readonly db: PepDb, readonly chain: BscChain, readonly o: RelayerOptions) {
     this.watcher = new DepositWatcher(rpc, db, { confirmations: o.confirmations, maxClaimUnits: o.maxClaimUnits, minDepositUnits: o.minDepositUnits });
@@ -123,11 +128,20 @@ export class Relayer {
 
   // ---- used by the API ----
 
-  async depositAddress(evm: string, now = new Date()): Promise<string> {
+  async depositAddress(evm: string, now = new Date(), ip = ""): Promise<string> {
+    const run = this.addrLock.then(() => this.depositAddressLocked(evm, now, ip));
+    this.addrLock = run.catch(() => undefined);
+    return run;
+  }
+
+  private async depositAddressLocked(evm: string, now: Date, ip: string): Promise<string> {
     const existing = this.db.depositAddressFor(evm);
     if (existing) return existing;
     const since = new Date(now.getTime() - 3600_000).toISOString();
     if (this.db.addressesCreatedSince(since) >= this.o.newAddressesPerHour) throw new RateLimited();
+    const perIp = this.o.newAddressesPerIpHour ?? 5;
+    const recent = (this.ipCreations.get(ip) ?? []).filter((t) => t > now.getTime() - 3600_000);
+    if (ip && recent.length >= perIp) throw new RateLimited();
     let addr: string;
     try {
       addr = await this.rpc.getNewAddress(`wpep-dep-${evm.toLowerCase()}`);
@@ -144,17 +158,27 @@ export class Relayer {
     }
     if (!isValidPepAddress(addr, this.o.network)) throw new Error(`node returned an address that fails the offline check: ${addr}`);
     this.db.addDepositAddress(addr, evm);
+    if (ip) {
+      recent.push(now.getTime());
+      this.ipCreations.set(ip, recent);
+    }
     return addr;
   }
 
-  async reserve(): Promise<{ hotUnits: bigint; coldUnits: bigint; totalSupplyUnits: bigint }> {
+  /**
+   * Reserve proof. Liabilities = wPEP totalSupply + PEP owed for burned but unpaid unwraps + PEP received for users
+   * but not minted yet (confirmed deposits and unclaimed vouchers, gross: the claim mints amount incl. fee).
+   */
+  async reserve(): Promise<{ hotUnits: bigint; coldUnits: bigint; totalSupplyUnits: bigint; openUnwrapUnits: bigint; openVoucherUnits: bigint; liabilitiesUnits: bigint }> {
     const hotUnits = pepToUnits(await this.rpc.getBalance(1));
     let coldUnits = 0n;
     if (this.o.coldAddresses.length) {
       for (const u of await this.rpc.listUnspent(1, this.o.coldAddresses)) coldUnits += pepToUnits(u.amount);
     }
     const totalSupplyUnits = await this.chain.totalSupply();
-    return { hotUnits, coldUnits, totalSupplyUnits };
+    const openUnwrapUnits = this.db.sumUnwraps(["queued", "paying", "held", "needs_review", "invalid"]);
+    const openVoucherUnits = this.db.sumDeposits("voucher_signed") + this.db.sumDeposits("confirmed");
+    return { hotUnits, coldUnits, totalSupplyUnits, openUnwrapUnits, openVoucherUnits, liabilitiesUnits: totalSupplyUnits + openUnwrapUnits + openVoucherUnits };
   }
 }
 

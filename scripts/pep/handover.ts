@@ -74,6 +74,41 @@ export async function verifyHandover(c: Contracts, oldAdmin: string, timelock: s
   }
 }
 
+/**
+ * Strict check of the timelock itself (review finding L2): delay >= 48 h, nobody but the timelock holds its
+ * DEFAULT_ADMIN_ROLE (an extra admin could make itself proposer and bypass the Safe), and PROPOSER / CANCELLER /
+ * EXECUTOR are held by the Safe only (EXECUTOR may also be open = address(0)). Holders are rebuilt from the
+ * RoleGranted/RoleRevoked events (AccessControl has no enumeration), so it needs an RPC that serves eth_getLogs for
+ * the timelock's address from `fromBlock` (its deploy block) on.
+ */
+export async function verifyTimelock(tl: any, safe: string, fromBlock = 0): Promise<void> {
+  const must = (ok: boolean, msg: string) => { if (!ok) throw new Error(`timelock check failed: ${msg}`); };
+  const self = (await tl.getAddress()).toLowerCase();
+  const delay = await tl.getMinDelay();
+  must(delay >= 48n * 3600n, `delay ${delay}s < 48 h`);
+  const holders = new Map<string, Set<string>>();
+  const evs = [
+    ...(await tl.queryFilter(tl.filters.RoleGranted(), fromBlock)),
+    ...(await tl.queryFilter(tl.filters.RoleRevoked(), fromBlock)),
+  ].sort((a: any, b: any) => a.blockNumber - b.blockNumber || a.index - b.index);
+  for (const e of evs as any[]) {
+    const [role, account] = [e.args[0] as string, (e.args[1] as string).toLowerCase()];
+    if (!holders.has(role)) holders.set(role, new Set());
+    if (e.fragment.name === "RoleGranted") holders.get(role)!.add(account);
+    else holders.get(role)!.delete(account);
+  }
+  const of = (role: string) => [...(holders.get(role) ?? [])];
+  const s = safe.toLowerCase();
+  const admins = of(await tl.DEFAULT_ADMIN_ROLE());
+  must(admins.every((a) => a === self), `extra timelock admin(s): ${admins.filter((a) => a !== self).join(", ")}`);
+  const proposers = of(await tl.PROPOSER_ROLE());
+  must(proposers.length === 1 && proposers[0] === s, `proposers must be exactly the Safe, got ${proposers.join(", ") || "none"}`);
+  const cancellers = of(await tl.CANCELLER_ROLE());
+  must(cancellers.every((a) => a === s), `cancellers other than the Safe: ${cancellers.join(", ")}`);
+  const executors = of(await tl.EXECUTOR_ROLE());
+  must(executors.length > 0 && executors.every((a) => a === s || a === ethers.ZeroAddress), `executors other than the Safe: ${executors.join(", ")}`);
+}
+
 async function main() {
   const dep = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "deployments.pep.json"), "utf8"));
   const timelock = process.env.PEP_TIMELOCK ?? "";
@@ -83,11 +118,9 @@ async function main() {
     claim: await ethers.getContractAt("PepWrapClaim", dep.pepWrapClaim),
     bridge: await ethers.getContractAt("PepBridge", dep.pepBridge),
   };
-  // the timelock must really be a 48 h timelock whose proposer is the Safe
+  // the timelock must really be a 48 h timelock that only the Safe controls (no extra admin/proposer)
   const tl = await ethers.getContractAt("TimelockControllerHarness", timelock);
-  const delay = await tl.getMinDelay();
-  if (delay < 48n * 3600n) throw new Error(`timelock delay ${delay}s < 48 h`);
-  if (!(await tl.hasRole(await tl.PROPOSER_ROLE(), safe))) throw new Error("safe is not proposer of the timelock");
+  await verifyTimelock(tl, safe, Number(process.env.PEP_TIMELOCK_FROM_BLOCK ?? 0));
 
   const calls = await handoverCalls(c, dep.admin, timelock, safe);
   console.log(JSON.stringify({ network: network.name, from: dep.admin, timelock, safe, calls }, null, 2));

@@ -14,6 +14,9 @@ import { createApi } from "./api.js";
  *   status           node sync state (read-only)
  *   health           one JSON line for pep-health (node, cursors, halt, open/held/needs_review, reserve vs supply)
  *   unhalt "<note>"  operator clears the halt switch (audited); PepWrapClaim is unpaused separately by the admin
+ *   release <id> "<note>"  operator puts a held / needs_review unwrap back into the payout queue (audited; the
+ *                    wallet is searched for an earlier payout of that id before anything is sent)
+ * PEP_START_HALTED=true: serve starts halted (restore guard after putting back a DB backup, see docs/pep/BETRIEB.md).
  */
 function build(): Relayer {
   if (config.dbPath !== ":memory:") mkdirSync(dirname(config.dbPath), { recursive: true });
@@ -44,6 +47,7 @@ function build(): Relayer {
     payout: { enabled: config.payoutsEnabled, maxUnits: config.payout.maxUnits, dailyUnits: config.payout.dailyUnits, walletPassphrase: config.pep.walletPassphrase, unlockSeconds: config.pep.unlockSeconds },
     coldAddresses: config.pep.coldAddresses,
     newAddressesPerHour: config.api.newAddressesPerHour,
+    newAddressesPerIpHour: config.api.newAddressesPerIpHour,
     walletPassphrase: config.pep.walletPassphrase,
     unlockSeconds: config.pep.unlockSeconds,
   });
@@ -51,6 +55,9 @@ function build(): Relayer {
 
 async function serve(): Promise<void> {
   const relayer = build();
+  if (config.startHalted && relayer.db.halt("restore guard: PEP_START_HALTED (DB may be older than the wallet/chain)")) {
+    console.error("[wpep] started HALTED (PEP_START_HALTED): reconcile, then `unhalt` and remove the flag");
+  }
   console.log(`[wpep] mode=${config.mode} deposits=${relayer.depositsOpen} payouts=${config.payoutsEnabled} network=${config.pep.network} chain=${config.bsc.chainId} claim=${config.bsc.claimContract}`);
   if (config.mode === "live" && !relayer.issuer) console.error("[wpep] live mode without PEP_CLAIM_SIGNER_KEY: no vouchers will be signed");
   // watch-only cold reserve (idempotent; no rescan, the cold addresses are fresh)
@@ -159,8 +166,8 @@ async function health(): Promise<number> {
   try {
     const r = await relayer.reserve();
     const reserve = r.hotUnits + r.coldUnits;
-    out.reserve = { hotUnits: r.hotUnits.toString(), coldUnits: r.coldUnits.toString(), totalSupplyUnits: r.totalSupplyUnits.toString(), surplusUnits: (reserve - r.totalSupplyUnits).toString() };
-    if (reserve < r.totalSupplyUnits) alarms.push("reserve:below_supply");
+    out.reserve = { hotUnits: r.hotUnits.toString(), coldUnits: r.coldUnits.toString(), totalSupplyUnits: r.totalSupplyUnits.toString(), liabilitiesUnits: r.liabilitiesUnits.toString(), surplusUnits: (reserve - r.liabilitiesUnits).toString() };
+    if (reserve < r.liabilitiesUnits) alarms.push("reserve:below_liabilities");
   } catch (e) {
     warns.push("reserve:unreadable");
   }
@@ -184,6 +191,14 @@ const run: Record<string, () => Promise<number | void>> = {
     db.setKv("claim_pause_tx", "");
     db.setKv("pause_needed", "");
     console.log("halt cleared (PepWrapClaim stays paused until the admin unpauses it)");
+  },
+  release: async () => {
+    const id = Number(process.argv[3]);
+    const note = process.argv.slice(4).join(" ").trim();
+    if (!Number.isInteger(id) || id < 0 || !note) throw new Error('usage: release <unwrapId> "<why it is safe to pay>"');
+    const db = new PepDb(config.dbPath);
+    db.releaseUnwrap(id, note);
+    console.log(`unwrap ${id} queued again (the wallet is checked for an earlier payout before sending)`);
   },
 };
 if (!run[cmd]) {

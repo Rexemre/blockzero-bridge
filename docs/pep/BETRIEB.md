@@ -37,9 +37,25 @@ Timer sind keine Dauerprozesse; Stand: `systemctl list-timers 'pep-*'`. pep-heal
 - Wiederherstellen: Eintrag öffnen (`tresor.py get "wPEP Backup (neuester)" --reveal`, nur mit Marlons Ja) oder die
   .age-Datei mit dem Eingangsschlüssel entschlüsseln; Feld `tar_gz_b64` base64-dekodieren, `tar xzf`; Knoten stoppen,
   `wallet.dat` nach `/opt/pepecoin/data/` (Besitzer `pepecoin`, chmod 600), starten, Passphrase aus Eintrag
-  «wPEP Hot-Wallet Passphrase»; DB nach `/opt/wpep-relayer/data/wpep-bridge.db`, dann Relayer starten.
+  «wPEP Hot-Wallet Passphrase»; DB nach `/opt/wpep-relayer/data/wpep-bridge.db`, dann Relayer **im Halt** starten:
+  `PEP_START_HALTED=true` in `/etc/wpep-relayer.env`, `systemctl start wpep-relayer`. Die DB kann bis 24 h älter sein
+  als Wallet und Kette. Abgleich vor dem Freigeben: Cursor holen die Ereignisse selbst nach (BSC ab DB-Cursor, PEP per
+  `listsinceblock`); jede Auszahlung prüft vor dem Senden die Wallet nach `wpep-unwrap-<id>` (keine Doppelzahlung);
+  `/api/pep/status` (counts/alerts) und `/api/pep/reserve` gegen Explorer prüfen. Dann `PEP_START_HALTED` entfernen,
+  `node dist/index.js unhalt "Restore geprüft"`, Dienst neu starten.
   HD-Wallet: auch ein älteres Backup nach der Verschlüsselung enthält alle späteren Einzahladressen (gleicher Seed),
   die DB-Zuordnung EVM ↔ Adresse steht aber nur im DB-Backup bzw. im Label `wpep-dep-<evm>` der Adresse.
+
+## Auszahlungen: held / needs_review
+- `held`: über Einzel-/Tagesgrenze oder 3 Fehlversuche ohne Wallet-Tx (z.B. «Transaction too large», weil die
+  Hot-Wallet aus vielen kleinen Einzahlungen besteht). Prüfen, Ursache beheben, dann
+  `cd /opt/wpep-relayer && node dist/index.js release <id> "<Notiz>"` (Prüfspur). Tagesgrenze-Fälle nach Ablauf des
+  24-h-Fensters freigeben.
+- `needs_review`: Absturz zwischen `paying` und txid ohne Wallet-Eintrag. Erst Wallet/Explorer prüfen, ob doch
+  gezahlt wurde; `release` ist sicher, weil vor dem Senden nochmals nach dem Kommentar gesucht wird.
+- UTXO-Konsolidierung: der regelmässige Sweep hot → kalt (`cold-reserve.py sweep`) fasst die vielen kleinen
+  Einzahlungs-UTXOs zusammen; Nachfüllen aus kalt bringt wenige grosse UTXOs zurück. Darum bleiben grosse
+  Auszahlungen klein genug für eine Transaktion.
 
 ## Kaltreserve 2-von-3
 Ablauf, Befehle und Regtest-Beleg: `deploy/pep/cold-reserve.md`. Mainnet-Kaltschlüssel sind noch NICHT erzeugt
@@ -56,7 +72,8 @@ Endzustand. Test: `npx hardhat --config hardhat.pep.config.ts test` (Datei `test
 ## Notfall
 1. **Pausieren** (sofort, ohne Timelock): Guardian oder Safe ruft `pause()` auf `PepWrapClaim` (stoppt Prägen), bei
    Bedarf `PepBridge` (stoppt Unwraps) und `WPEP` (stoppt alle Transfers). Der Relayer hält sich bei
-   `reorg_after_voucher` selbst an (`halted`) und pausiert `PepWrapClaim`, wenn ihm ein Pauser-Schlüssel gegeben ist.
+   `reorg_after_voucher` selbst an (`halted`: keine Gutscheine, keine Auszahlungen) und pausiert `PepWrapClaim` nur,
+   wenn ihm ein Pauser-Schlüssel gegeben ist; sonst meldet er `pause_needed` (pep-health crit) und ein Mensch pausiert.
 2. **Hot-Wallet sperren**: `python3 /opt/wpep-ops/peprpc.py walletlock`; Relayer stoppen: `systemctl stop wpep-relayer`.
 3. **`halted` zurücksetzen nur nach Prüfung**: betroffene Einzahlung(en) mit `gettransaction`/Explorer prüfen, ob der
    Gutschein schon eingelöst wurde (`claimed(wrapId)` on-chain) und ob die Reserve die Menge deckt

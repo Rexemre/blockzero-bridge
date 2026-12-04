@@ -114,8 +114,21 @@ def main() -> int:
         case("relayer installed but API dead", no_relayer, ok_svc, {"relayer:api": "crit"})
         case("halted", lambda s: s["status"]["halted"].update(active=True, reason="reorg_after_voucher x:0", since="t"),
              ok_svc, {"relayer:halted": "crit"}, overall="crit")
-        case("not backed", lambda s: s["reserve"].update(backed=False, totalSupplyUnits=str(60 * PEP)), ok_svc,
-             {"reserve:backed": "crit"})
+        not_backed = lambda s: s["reserve"].update(backed=False, totalSupplyUnits=str(60 * PEP))
+        case("not backed, 1st run (sweep in flight)", not_backed, ok_svc, {"reserve:backed": "warn"})
+        case("not backed, 2nd run in a row", not_backed, ok_svc, {"reserve:backed": "crit"})
+        case("deficit gone resets the counter", lambda s: None, ok_svc, {"reserve:backed": "ok"}, overall="ok")
+        case("liabilities above reserve (open unwraps), backed flag missing", lambda s: (s["reserve"].pop("backed"),
+             s["reserve"].update(liabilitiesUnits=str(55 * PEP))), ok_svc, {"reserve:backed": "warn"})
+        case("deficit gone again", lambda s: None, ok_svc, {"reserve:backed": "ok"})
+        case("alerts: needs_review + gap", lambda s: s["status"].update(alerts={"needsReview": 1, "unwrapGap": "4", "held": 0}),
+             ok_svc, {"payout:needs_review": "crit", "bsc:unwrap_gap": "crit"})
+        case("alerts: held + funds", lambda s: s["status"].update(alerts={"held": 2, "payoutWaitingFunds": "unwrap 3 needs 5"}),
+             ok_svc, {"payout:held": "warn", "payout:funds": "warn"})
+        case("alerts: queued > 1h with payouts on", lambda s: s["status"].update(payoutsEnabled=True, alerts={"queuedOver1h": 1}),
+             ok_svc, {"payout:queued_over_1h": "crit"})
+        case("alerts: queued > 1h in preview", lambda s: s["status"].update(alerts={"queuedOver1h": 1}),
+             ok_svc, {"payout:queued_over_1h": "ok"})
         case("hot share high", lambda s: s["reserve"].update(hotUnits=str(300_000 * PEP), coldUnits=str(700_000 * PEP),
              reserveUnits=str(1_000_000 * PEP), totalSupplyUnits=str(900_000 * PEP)), ok_svc, {"reserve:hot": "warn"})
         case("hot share fine", lambda s: s["reserve"].update(hotUnits=str(100_000 * PEP), coldUnits=str(900_000 * PEP),

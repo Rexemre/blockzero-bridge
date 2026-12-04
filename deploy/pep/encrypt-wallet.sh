@@ -43,7 +43,8 @@ stamp=$(date -u +%Y%m%d-%H%M%S)
 # Pepecoin v1.1.0 writes backupwallet only into its own backup dir (<datadir>[/regtest]/backups), whatever path is
 # given, so pass a bare file name and look it up afterwards.
 backup() { rpc backupwallet "$1" >/dev/null; f=$(find "$DATADIR" -name "$1" -path "*backups*" | head -1); [ -s "$f" ] || { echo "backup $1 missing" >&2; exit 1; }; chmod 600 "$f"; echo "$f"; }
-echo "pre-backup: $(backup "wallet-pre-encrypt-$stamp.dat") (obsolete after encryption: new HD seed)"
+PRE=$(backup "wallet-pre-encrypt-$stamp.dat")
+echo "pre-backup: $PRE (plaintext keys, removed again once the encrypted post-backup exists)"
 
 ENV_FILE="$ENV_FILE" CONF="$CONF" python3 - "$HERE" <<'PY'
 import os, sys
@@ -95,3 +96,5 @@ print("unlock test ok, keypoolsize", r.call("getwalletinfo")["keypoolsize"])
 PY
 
 echo "post-backup: $(backup "wallet-post-encrypt-$stamp.dat") (encrypted wallet, keep in tresor)"
+# the pre-backup holds the old keys in plaintext: never leave it lying around (review finding L3)
+shred -u "$PRE" && echo "pre-backup shredded: $PRE"

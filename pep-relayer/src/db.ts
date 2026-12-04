@@ -3,9 +3,10 @@ import Database from "better-sqlite3";
 /**
  * seen -> confirmed -> voucher_signed -> claimed (on BSC)
  * reorged: the PEP tx left the best chain before minting; orphan: paid to a wallet address without EVM mapping
- * (manual review, never auto-refunded); over_cap: above PepWrapClaim.maxClaimAmount (manual review).
+ * (manual review, never auto-refunded); over_cap: above PepWrapClaim.maxClaimAmount (manual review);
+ * below_min: confirmed but below the minimum deposit (final, no voucher, no further re-checks; manual review).
  */
-export type DepositStatus = "seen" | "confirmed" | "voucher_signed" | "claimed" | "reorged" | "orphan" | "over_cap";
+export type DepositStatus = "seen" | "confirmed" | "voucher_signed" | "claimed" | "reorged" | "orphan" | "over_cap" | "below_min";
 
 /**
  * queued -> paying (set BEFORE sendtoaddress) -> paid. held: above the per-unwrap or daily payout limit (manual);
@@ -28,6 +29,7 @@ export interface UnwrapRow {
   created_at: string;
   updated_at: string;
   paid_at: string | null;
+  attempts: number;
 }
 
 export interface DepositRow {
@@ -88,7 +90,8 @@ CREATE TABLE IF NOT EXISTS unwraps (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   paying_at TEXT,
-  paid_at TEXT
+  paid_at TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS unwraps_user ON unwraps(user);
 CREATE INDEX IF NOT EXISTS unwraps_status ON unwraps(status);
@@ -122,6 +125,7 @@ export class PepDb {
     const u = cols("unwraps");
     if (!u.has("paying_at")) this.db.exec("ALTER TABLE unwraps ADD COLUMN paying_at TEXT");
     if (!u.has("paid_at")) this.db.exec("ALTER TABLE unwraps ADD COLUMN paid_at TEXT");
+    if (!u.has("attempts")) this.db.exec("ALTER TABLE unwraps ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0");
   }
 
   now(): string {
@@ -232,17 +236,38 @@ export class PepDb {
     return true;
   }
 
-  setUnwrapStatus(id: number, status: UnwrapStatus, extra: { pepTxid?: string; error?: string | null } = {}): void {
+  setUnwrapStatus(id: number, status: UnwrapStatus, extra: { pepTxid?: string; error?: string | null; failedAttempt?: boolean } = {}): void {
     const prev = this.getUnwrap(id);
     if (!prev) throw new Error(`unknown unwrap ${id}`);
     const t = this.now();
     this.db.prepare(
       `UPDATE unwraps SET status = @status, pep_txid = COALESCE(@txid, pep_txid), error = @error, updated_at = @t,
          paying_at = CASE WHEN @status = 'paying' THEN @t ELSE paying_at END,
-         paid_at = CASE WHEN @status = 'paid' THEN @t ELSE paid_at END
+         paid_at = CASE WHEN @status = 'paid' THEN @t ELSE paid_at END,
+         attempts = attempts + @inc
        WHERE id = @id`,
-    ).run({ status, txid: extra.pepTxid ?? null, error: extra.error ?? null, t, id });
+    ).run({ status, txid: extra.pepTxid ?? null, error: extra.error ?? null, t, id, inc: extra.failedAttempt ? 1 : 0 });
     this.audit("unwrap_status", { id, from: prev.status, to: status, pepTxid: extra.pepTxid ?? prev.pep_txid, error: extra.error ?? null });
+  }
+
+  /** Operator release of a held / needs_review unwrap back into the payout queue (audited, attempts reset). */
+  releaseUnwrap(id: number, note: string): void {
+    const u = this.getUnwrap(id);
+    if (!u) throw new Error(`unknown unwrap ${id}`);
+    if (u.status !== "held" && u.status !== "needs_review") throw new Error(`unwrap ${id} is ${u.status}, only held/needs_review can be released`);
+    this.db.prepare("UPDATE unwraps SET status = 'queued', attempts = 0, error = NULL, updated_at = ? WHERE id = ?").run(this.now(), id);
+    this.audit("unwrap_released", { id, from: u.status, note, previousError: u.error });
+  }
+
+  /** Sum of amounts per status group, for the reserve proof (liabilities). */
+  sumUnwraps(statuses: UnwrapStatus[]): bigint {
+    const rows = this.db.prepare(`SELECT amount_units FROM unwraps WHERE status IN (${statuses.map(() => "?").join(",")})`).all(...statuses) as { amount_units: string }[];
+    return rows.reduce((a, r) => a + BigInt(r.amount_units), 0n);
+  }
+
+  sumDeposits(status: DepositStatus): bigint {
+    const rows = this.db.prepare("SELECT amount_units FROM deposits WHERE status = ?").all(status) as { amount_units: string }[];
+    return rows.reduce((a, r) => a + BigInt(r.amount_units), 0n);
   }
 
   unwrapsByStatus(status: UnwrapStatus): UnwrapRow[] {
