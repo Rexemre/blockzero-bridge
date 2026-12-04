@@ -15,10 +15,10 @@ vermeiden (Name «Wrapped PEP (Pepecoin)», Logo/Text mit Pepecoin-Bezug, Hinwei
 | Teil | Ort | Stand |
 |---|---|---|
 | Pepecoin-Knoten v1.1.0 (Dogecoin-1.14-Linie), `txindex=1`, `listen=0`, RPC nur 127.0.0.1:33873 | mailcow-VPS, systemd `pepecoind`, Datadir `/opt/pepecoin/data` | läuft seit 04.12., synchronisiert |
-| Verträge `WPEP`, `PepWrapClaim`, `PepBridge` | `contracts/pep/`, eigenes Hardhat-Projekt `hardhat.pep.config.ts` (Cancun) | gebaut, 10 Tests grün, nicht deployt |
-| Relayer `wpep-relayer` (eigener Dienst + eigene SQLite, NICHT im BLOZ-Dienst) | `pep-relayer/` | Stufe 1: Adressprüfung, Einzahlungs-Wächter, Gutscheine, Prüfprotokoll; 8 Tests grün |
-| Web (Wrap/Unwrap-Seite, Reserve-Nachweis) | später, bridge.bloz.org/pep | offen |
-| Überwachung (pep-health analog bridge-health) | später | offen |
+| Verträge `WPEP`, `PepWrapClaim`, `PepBridge` | `contracts/pep/`, eigenes Hardhat-Projekt `hardhat.pep.config.ts` (Cancun) | deployt BSC 56 am 04.12.2026 (`deployments.pep.json`), Admin übergangsweise EOA |
+| Relayer `wpep-relayer` (eigener Dienst + eigene SQLite, NICHT im BLOZ-Dienst) | `pep-relayer/` | fertig (API `docs/pep/API.md`), VPS `/opt/wpep-relayer`, systemd `wpep-relayer`, Modus preview |
+| Web (Wrap/Unwrap-Seite, Reserve-Nachweis) | `web/pep/`, Vorschau bridge.bloz.org/pep-preview/ | live als Vorschau |
+| Überwachung (pep-health analog bridge-health) | `deploy/pep/pep-health.py`, Timer 5 min | läuft |
 
 ## Ablauf
 

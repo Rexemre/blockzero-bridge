@@ -12,7 +12,11 @@ Zweig `feature/wpep` von `Rexemre/blockzero-bridge`.
   stimmen mit `validateaddress` überein, `listsinceblock` läuft.
 - Architektur: `docs/pep/ARCHITEKTUR.md`.
 
-## Stufe 2: Testnetz-Durchstich (geschätzt 3-4 Arbeitstage)
+## Stufe 2: Durchstich (04.12.2026 abends, Task 20261204-203538-e5a5) — erledigt
+Verträge liegen seit 04.12. 14:46 auf BSC 56 (`deployments.pep.json`, Admin übergangsweise Marlons MetaMask, Startblock
+137389371). Relayer-Dienst fertig (API, BSC-Scan, Auszahlung, Gutscheine). Ende-zu-Ende statt BSC-Testnet: Pepecoin-Regtest
+auf dem VPS + lokale Hardhat-Kette (Einzahlung 250 PEP → Claim 248 + 2 Gebühr → Unwrap 100 → 99,2 PEP ausbezahlt) und
+Fork-Test gegen die echten Mainnet-Verträge (Claim, Unwrap-Erkennung, Reorg → Halt + Pause). Ursprünglicher Plan:
 1. Knoten fertig synchronisiert prüfen (`pepecoin-cli getblockchaininfo`, blocks = headers).
 2. Zweiter Knoten im Pepecoin-Testnetz (`-testnet`, eigener Datadir/Port 44873) oder regtest für Ende-zu-Ende-Tests.
 3. Deploy-Skript `scripts/pep/deploy.ts`: WPEP, PepWrapClaim, PepBridge, TimelockController; auf BSC-Testnet 97
@@ -23,7 +27,17 @@ Zweig `feature/wpep` von `Rexemre/blockzero-bridge`.
 5. Auszahlung (Unwrap) aus der Hot-Wallet mit Idempotenz-Sperre (Status `paying` vor `sendtoaddress`, txid speichern).
 6. Ende-zu-Ende: Testnet-PEP einzahlen → Gutschein → claim → unwrap → PEP zurück.
 
-## Stufe 3: Sicherheit + Betrieb (geschätzt 4-5 Arbeitstage)
+## Stufe 3: Sicherheit + Betrieb — erledigt 04.12.2026 (ausser echte Kaltschlüssel/Safe = Stufe 5)
+- `reorg_after_voucher` und unbekannte wrapId → Halt (keine Gutscheine/Auszahlungen) + `PepWrapClaim.pause()` mit
+  `PEP_PAUSER_KEY` (ohne Schlüssel Status `pause_needed`); «seen»/«confirmed» per `gettransaction` nachgeprüft.
+- Auszahlung idempotent: `paying` vor dem Senden, Wallet-Kommentar + Adresse/Betrag-Abgleich vor jedem Senden,
+  `restore-guard`, `release`, 3 Fehlversuche → `held`, Grenzen je Unwrap/24 h.
+- Hot-Wallet des Mainnet-Knotens seit 04.12. 19:48 UTC verschlüsselt (leer), Passphrase DPAPI `_privat\wpep\` + VPS-Env + Tresor-Eingang.
+- `pep-health.timer` (5 min) und `pep-backup.timer` (täglich 02:40 UTC, age-verschlüsselt, erste Sicherung im Tresor, Commit 5c242ab).
+- Kaltreserve 2-von-3 und Rollenübergabe Safe+Timelock als Skripte, im Regtest bzw. Hardhat geprobt (`docs/pep/BETRIEB.md`).
+- Unabhängige Prüfung: 2 Runden, 21 Funde (3 hoch: Doppelzahlung nach Restore ×2, Fehlercode −4), alle behoben mit Tests
+  (Commits 92416bd, e8f93e5). Tests: Relayer 43/43, Hardhat 20, pep-health 28/28, Web «ALL PASSED».
+Ursprünglicher Plan:
 1. Kaltreserve 2-von-3 (Schlüsselorte siehe Architektur), watch-only im Knoten, Sweep hot→kalt, Nachfüll-Ablauf mit
    zwei Unterschriften als Skript + Probe im Testnetz.
 2. Safe 2-von-3 auf BSC + Timelock 48 h, Rollenübergabe testen (Testnet).
@@ -32,12 +46,19 @@ Zweig `feature/wpep` von `Rexemre/blockzero-bridge`.
 4. Wallet-Verschlüsselung, Backups (`wallet.dat` + DB) verschlüsselt in den Tresor.
 5. Unabhängiger Prüf-Agent (Verträge + Relayer), Funde beheben.
 
-## Stufe 4: Web + Text (geschätzt 2-3 Arbeitstage)
+## Stufe 4: Web + Text — erledigt 04.12.2026 als Vorschau
+- https://bridge.bloz.org/pep-preview/ live (Relayer `wpep-relayer` im Modus preview: keine Einzahladressen, keine
+  Gutscheine, keine Auszahlungen; API `/api/pep/*`). Reserve-Nachweis mit Verbindlichkeiten, Verwahrungs-Erklärung G10,
+  Hinweis «nicht PEPE», ethers selbst gehostet, Vertragsadressen fest eingetragen. Finale Adresse /pep erst mit Stufe 5.
+Ursprünglicher Plan:
 - Seite bridge.bloz.org/pep: Einzahladresse, Gutschein einlösen, Unwrap mit Adressprüfung, öffentlicher
   Reserve-Nachweis, klare Verwahrungs-Erklärung (G10).
 
-## Stufe 5: Mainnet (nur mit Marlons Ja, je Schritt)
-1. Mainnet-Deploy der Verträge (Gas, Ja nötig).
+## Stufe 5: Mainnet (nur mit Marlons Ja, je Schritt) — BEREIT, wartet auf Ja
+0. Go-live-Paket: Pauser-Schlüssel erzeugen + PAUSER_ROLE per Marlons MetaMask (Gas ~0,00001 BNB) + ~0,002 BNB Gas-Vorrat,
+   Kaltschlüssel 2-von-3 erzeugen (ein Schlüssel offline bei Marlon), Betreiber-Puffer ~100 PEP, Relayer `PEP_MODE=live`
+   mit Signer-Schlüssel, Seite von /pep-preview nach /pep. Checkliste in `docs/pep/BETRIEB.md`.
+1. Mainnet-Deploy der Verträge: erledigt 04.12. 14:46 (vor diesem Auftrag).
 2. Freigabe echter Einzahlungen mit niedrigen Grenzen (z.B. 10 000 PEP je Gutschein, 50 000 PEP/Tag).
 3. Optional Liquiditätspool (Geld, eigenes Ja).
 4. Danach Gamehub-Anbindung (Plappy/Block Runner/Arena, eigene Aufträge; erst nach Arena/USDT).
