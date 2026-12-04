@@ -19,7 +19,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="https://bloz.org/assets/favicon-32.png?v=11" />
   <meta name="theme-color" content="#05070A" />
   <link rel="stylesheet" href="../styles.css?v=3" />
-  <link rel="stylesheet" href="./pep.css?v=4" />
+  <link rel="stylesheet" href="./pep.css?v=5" />
   <style id="bz-suite-fallback">nav.bz-suite{display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px;padding:10px 24px;background:#05070a;border-bottom:1px solid rgba(111,231,255,.16);font-family:sans-serif}nav.bz-suite a{color:#bfc7d5;text-decoration:none}nav.bz-suite .bz-suite-brand img{height:40px;width:auto;vertical-align:middle}nav.bz-suite .bz-suite-links{display:flex;flex-wrap:wrap;gap:6px 18px}nav.bz-suite a.active{color:#2ee6a8}nav.bz-suite .bz-suite-live{display:none}</style>
   <link rel="stylesheet" href="https://bloz.org/assets/bloz-header.css?v=30" />
 </head>
@@ -159,6 +159,24 @@
       <p class="lede-small">This is a <strong>custodial</strong> bridge. Please read this before you use it.</p>
       <div class="pep-cards">
 
+        <article class="pep-card pep-card--reserve">
+          <div class="pep-card-icon" aria-hidden="true">📊</div>
+          <h3>Public reserve proof <span class="pep-card-live">live</span></h3>
+          <dl id="reserve-dl" class="trust-dl"></dl>
+          <p class="pep-card-links">
+            <a id="link-supply" href="https://bscscan.com/token/0xFb9E713401B7b9Eb60901e6528Cb59c1149Ccf3F" target="_blank" rel="noopener">wPEP totalSupply on BscScan ↗</a>
+            <a href="/api/pep/reserve" target="_blank" rel="noopener">Raw reserve data ↗</a>
+          </p>
+          <details class="pep-card-more"><summary>How is this calculated?</summary>
+            <p class="fineprint">Formula: <code>hot wallet + cold reserve ≥ wPEP totalSupply + open unwraps + deposits not yet minted + deposits under review</code>.
+              Open unwraps are wPEP already burned whose PEP is still being paid out; deposits not yet minted are PEP received for users
+              who have not claimed their wPEP yet; deposits under review (wrong address, above the limit, below the minimum) still
+              belong to their senders. All of them are owed to users, so they count like supply. The operator buffer is Block Zero's
+              own PEP inside the hot wallet; it pays the network fees of moving funds between hot and cold storage. Cold reserve
+              addresses link to a Pepecoin explorer. <span id="reserve-note"></span></p>
+          </details>
+        </article>
+
         <article class="pep-card">
           <div class="pep-card-icon" aria-hidden="true">🔐</div>
           <h3>Custody</h3>
@@ -183,7 +201,7 @@
           <p class="fineprint"><span id="fee-source"></span></p>
         </article>
 
-        <article class="pep-card">
+        <article class="pep-card pep-card--wide">
           <div class="pep-card-icon" aria-hidden="true">🛡️</div>
           <h3>Security</h3>
           <ul class="trust-list">
@@ -193,24 +211,6 @@
             <li><strong>Emergency stop:</strong> if the bridge service detects something unusual it stops issuing vouchers and payouts at once;
               the operator can also pause the contracts on BSC.</li>
           </ul>
-        </article>
-
-        <article class="pep-card pep-card--reserve">
-          <div class="pep-card-icon" aria-hidden="true">📊</div>
-          <h3>Public reserve proof <span class="pep-card-live">live</span></h3>
-          <dl id="reserve-dl" class="trust-dl"></dl>
-          <p class="pep-card-links">
-            <a id="link-supply" href="https://bscscan.com/token/0xFb9E713401B7b9Eb60901e6528Cb59c1149Ccf3F" target="_blank" rel="noopener">wPEP totalSupply on BscScan ↗</a>
-            <a href="/api/pep/reserve" target="_blank" rel="noopener">Raw reserve data ↗</a>
-          </p>
-          <details class="pep-card-more"><summary>How is this calculated?</summary>
-            <p class="fineprint">Formula: <code>hot wallet + cold reserve ≥ wPEP totalSupply + open unwraps + deposits not yet minted + deposits under review</code>.
-              Open unwraps are wPEP already burned whose PEP is still being paid out; deposits not yet minted are PEP received for users
-              who have not claimed their wPEP yet; deposits under review (wrong address, above the limit, below the minimum) still
-              belong to their senders. All of them are owed to users, so they count like supply. The operator buffer is Block Zero's
-              own PEP inside the hot wallet; it pays the network fees of moving funds between hot and cold storage. Cold reserve
-              addresses link to a Pepecoin explorer. <span id="reserve-note"></span></p>
-          </details>
         </article>
 
       </div>
