@@ -11,6 +11,7 @@ passphrase never appear in a process list (unlike `pepecoin-cli walletpassphrase
 from __future__ import annotations
 
 import base64
+from decimal import Decimal
 import json
 import os
 import sys
@@ -40,7 +41,9 @@ def read_conf(path: str) -> dict:
 
 
 class PepRpc:
-    def __init__(self, conf: str = DEFAULT_CONF, port: int | None = None, timeout: float = 60):
+    def __init__(self, conf: str = DEFAULT_CONF, port: int | None = None, timeout: float = 60, exact: bool = False):
+        # exact=True: amounts come back as Decimal (no float rounding above ~90 M PEP, audit B5)
+        self._parse_float = Decimal if exact else float
         c = read_conf(conf)
         net = "regtest" if c.get("regtest") == "1" else ("test" if c.get("testnet") == "1" else "")
         get = lambda k, d=None: c.get(f"{net}.{k}") or c.get(k) or d  # noqa: E731
@@ -56,10 +59,10 @@ class PepRpc:
             "content-type": "application/json", "authorization": f"Basic {self.auth}"})
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                res = json.loads(r.read())
+                res = json.loads(r.read(), parse_float=self._parse_float)
         except urllib.error.HTTPError as e:  # core answers RPC errors with HTTP 500 + JSON body
             try:
-                res = json.loads(e.read())
+                res = json.loads(e.read(), parse_float=self._parse_float)
             except Exception:
                 raise RuntimeError(f"{method}: HTTP {e.code}") from None
         if res.get("error"):

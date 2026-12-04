@@ -121,6 +121,8 @@ export const config = {
     allowedOrigins: list("PEP_ALLOWED_ORIGINS", ["https://bridge.bloz.org"]),
   },
   pollMs: num("PEP_POLL_MS", 15_000),
+  /** Reserve shortfall duration before the automatic halt + pause (audit B2: own sweeps in flight dip briefly). */
+  undercoverHaltMinutes: num("PEP_UNDERCOVER_HALT_MIN", 15),
   /** Restore guard: start with the halt switch on (no vouchers, no payouts) until an operator checked the DB. */
   startHalted: flag("PEP_START_HALTED", false),
   /** A20: allow `serve` to create a fresh DB although the wallet already has transactions (after a deliberate reset). */

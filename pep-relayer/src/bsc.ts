@@ -90,7 +90,12 @@ export type PauseTarget = "claim" | "bridge" | "wpep";
 export interface BscChain {
   tip(): Promise<bigint>;
   /** Events of both contracts in [from, to]. May stop early: `scanEnd` is the last block fully scanned. */
-  events(from: bigint, to: bigint): Promise<{ events: BridgeEvent[]; scanEnd: bigint }>;
+  events(from: bigint, to: bigint): Promise<{ events: BridgeEvent[]; scanEnd: bigint; blockScan?: boolean }>;
+  /**
+   * Events of [from, to] via eth_getLogs only (no block-scan fallback); throws if no endpoint serves getLogs.
+   * Backfills ranges that were only block-scanned (audit B1: calls through smart wallets are invisible there).
+   */
+  logsOnly?(from: bigint, to: bigint): Promise<BridgeEvent[]>;
   /** UnwrapRequested logs for specific ids (gap recovery), searched in [from, to]. */
   unwrapLogs(ids: bigint[], from: bigint, to: bigint): Promise<BridgeEvent[]>;
   isClaimed(wrapId: Hex): Promise<boolean>;
@@ -252,7 +257,16 @@ export class ViemBscChain implements BscChain {
     return out;
   }
 
-  async events(from: bigint, to: bigint): Promise<{ events: BridgeEvent[]; scanEnd: bigint }> {
+  async logsOnly(from: bigint, to: bigint): Promise<BridgeEvent[]> {
+    const logs = await this.pool.call("getLogs backfill", async (r) => {
+      const head = await r.client.getBlock({ blockNumber: to });
+      if (head.number !== to) throw new Error(`endpoint returned block ${head.number} for ${to}`);
+      return r.client.getLogs({ address: [this.p.claimContract, this.p.bridgeContract, this.p.wPEP], fromBlock: from, toBlock: to });
+    });
+    return this.decode(logs as Log[]);
+  }
+
+  async events(from: bigint, to: bigint): Promise<{ events: BridgeEvent[]; scanEnd: bigint; blockScan?: boolean }> {
     if (from > to) return { events: [], scanEnd: from - 1n };
     try {
       // Same endpoint for both calls (audit A10): it must already serve block `to` before its (possibly empty)
@@ -289,7 +303,7 @@ export class ViemBscChain implements BscChain {
         throw err;
       }
     }
-    return { events, scanEnd };
+    return { events, scanEnd, blockScan: true };
   }
 
   async unwrapLogs(ids: bigint[], from: bigint, to: bigint): Promise<BridgeEvent[]> {
@@ -381,6 +395,7 @@ export class ViemBscChain implements BscChain {
 // ---------------------------------------------------------------------------------------------------------------
 
 const BSC_CURSOR = "bsc_cursor";
+const GAPS_KEY = "bsc_blockscan_gaps";
 
 export interface ScanResult {
   scannedTo: bigint | null;
@@ -430,16 +445,65 @@ export class BscScanner {
     const from = cur === null ? this.p.startBlock : cur + 1n;
     if (from <= target) {
       const to = target - from + 1n > this.p.chunkBlocks ? from + this.p.chunkBlocks - 1n : target;
-      const { events, scanEnd } = await this.chain.events(from, to);
+      const { events, scanEnd, blockScan } = await this.chain.events(from, to);
       for (const ev of events) await this.apply(ev, res);
+      if (blockScan && scanEnd >= from) this.addGap(from, scanEnd);
       if (scanEnd >= from) {
         this.db.setCursor(BSC_CURSOR, scanEnd.toString());
         this.db.setKv("bsc_cursor_at", this.db.now());
         res.scannedTo = scanEnd;
       }
     }
+    await this.backfillGaps(res);
     await this.reconcile(res, target);
     return res;
+  }
+
+  /** Ranges scanned only block by block (getLogs unavailable), to be re-read with getLogs (audit B1). */
+  gaps(): [bigint, bigint][] {
+    const v = this.db.getKv(GAPS_KEY);
+    return v ? (JSON.parse(v) as [string, string][]).map(([a, b]) => [BigInt(a), BigInt(b)]) : [];
+  }
+
+  private setGaps(g: [bigint, bigint][]): void {
+    this.db.setKv(GAPS_KEY, g.length ? JSON.stringify(g.map(([a, b]) => [a.toString(), b.toString()])) : "");
+  }
+
+  private addGap(from: bigint, to: bigint): void {
+    const g = this.gaps();
+    const last = g[g.length - 1];
+    if (last && last[1] + 1n >= from) last[1] = to > last[1] ? to : last[1];
+    else g.push([from, to]);
+    this.setGaps(g);
+  }
+
+  /**
+   * Re-reads block-scanned ranges with getLogs as soon as an endpoint serves it. Only events the block scan could
+   * not see are applied (a claim whose wrapId is already recorded, an unwrap id already stored are skipped), so a
+   * direct claim seen twice never looks like a second claim of the same voucher.
+   */
+  private async backfillGaps(res: ScanResult): Promise<void> {
+    if (!this.chain.logsOnly) return;
+    let g = this.gaps();
+    while (g.length) {
+      const [a, b] = g[0];
+      const to = b - a + 1n > this.p.chunkBlocks ? a + this.p.chunkBlocks - 1n : b;
+      let evs: BridgeEvent[];
+      try {
+        evs = await this.chain.logsOnly(a, to);
+      } catch {
+        return; // still no getLogs endpoint: keep the gap, the supply check stays non-halting meanwhile
+      }
+      for (const ev of evs) {
+        if (ev.kind === "claimed" && this.db.hasClaim(ev.wrapId)) continue;
+        if (ev.kind === "unwrap" && this.db.hasUnwrap(Number(ev.id))) continue;
+        await this.apply(ev, res);
+      }
+      if (to >= b) g.shift();
+      else g[0] = [to + 1n, b];
+      this.setGaps(g);
+      g = this.gaps();
+    }
   }
 
   /** RoleGranted on any of the three contracts: anything that can mint or change fees/limits/signer must be expected. */
@@ -472,6 +536,8 @@ export class BscScanner {
       if (!d) {
         // a mint we never issued a voucher for (DB lost, or signer key misuse): loud
         this.db.audit("claim_unknown_wrapid", { wrapId: ev.wrapId, to: ev.to, amount: ev.amount.toString(), txHash: ev.txHash });
+        // audit B3: the mint is recorded, so the supply check stays green; the unbacked wPEP must not move either
+        this.db.setKv("pause_wpep", "1");
         this.db.halt(`WrapClaimed for unknown wrapId ${ev.wrapId} (tx ${ev.txHash})`);
         return;
       }

@@ -40,7 +40,7 @@ Q = Decimal("0.00000001")
 
 
 def rpc() -> PepRpc:
-    return PepRpc(CONF)
+    return PepRpc(CONF, exact=True)
 
 
 def passphrase() -> str:
@@ -91,7 +91,7 @@ def cmd_sweep(a):
     amount = d(a.amount)
     r.call("walletpassphrase", passphrase(), 10)
     try:
-        txid = r.call("sendtoaddress", c["address"], float(amount), "wpep-sweep-hot-to-cold")
+        txid = r.call("sendtoaddress", c["address"], str(d(amount)), "wpep-sweep-hot-to-cold")
     finally:
         r.call("walletlock")
     print(json.dumps({"sweep_txid": txid, "amount": str(amount), "to": c["address"]}))
@@ -110,13 +110,13 @@ def cmd_refill_create(a):
     if total < amount + FEE:
         raise SystemExit(f"cold reserve has only {total} PEP (need {amount + FEE})")
     hot_addr = r.call("getnewaddress", f"reserve-refill-{a.tag}")
-    outs = {hot_addr: float(amount)}
+    outs = {hot_addr: str(d(amount))}
     change = (total - amount - FEE).quantize(Q, rounding=ROUND_DOWN)
     if change > 0:
-        outs[c["address"]] = float(change)
+        outs[c["address"]] = str(d(change))
     hexstr = r.call("createrawtransaction", [{"txid": u["txid"], "vout": u["vout"]} for u in picked], outs)
     prevtxs = [{"txid": u["txid"], "vout": u["vout"], "scriptPubKey": u["scriptPubKey"],
-                "redeemScript": c["redeemScript"], "amount": float(d(u["amount"]))} for u in picked]
+                "redeemScript": c["redeemScript"], "amount": str(d(u["amount"]))} for u in picked]
     doc = {"hex": hexstr, "prevtxs": prevtxs, "to": hot_addr, "amount": str(amount), "fee": str(FEE),
            "change": str(change), "signatures": 0, "complete": False}
     Path(a.out).write_text(json.dumps(doc, indent=2))

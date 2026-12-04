@@ -101,7 +101,18 @@ class Chain implements BscChain {
   ps: Awaited<ReturnType<NonNullable<BscChain["pauserStatus"]>>> = { address: "0xpauser", claimRole: true, bridgeRole: true, wpepRole: true, bnbWei: 10n ** 16n };
   async tip() { return this.head; }
   async finalized() { return this.fin; }
-  async events(from: bigint, to: bigint) { return { events: this.pending.filter((e) => e.block >= from && e.block <= to), scanEnd: to }; }
+  /** B1: getLogs down -> block-scan mode, events of `hidden` txs (smart wallets) invisible there */
+  getLogsDown = false;
+  hidden = new Set<string>();
+  async events(from: bigint, to: bigint) {
+    const evs = this.pending.filter((e) => e.block >= from && e.block <= to);
+    if (!this.getLogsDown) return { events: evs, scanEnd: to };
+    return { events: evs.filter((e) => !("txHash" in e) || !this.hidden.has(e.txHash)), scanEnd: to, blockScan: true };
+  }
+  async logsOnly(from: bigint, to: bigint) {
+    if (this.getLogsDown) throw new Error("no getLogs endpoint");
+    return this.pending.filter((e) => e.block >= from && e.block <= to);
+  }
   async unwrapLogs() { return []; }
   async isClaimed() { return false; }
   async nextUnwrapId() { return BigInt(this.pending.filter((e) => e.kind === "unwrap").length); }
@@ -263,9 +274,27 @@ test("A4: reserve below liabilities blocks payouts at once and halts + pauses af
   assert.equal(db.getUnwrap(0)?.status, "queued");
   assert.equal(db.haltState().active, false, "one measurement: block only");
   await relayer.cycle();
+  assert.equal(db.haltState().active, false, "B2: a short dip (sweep in flight) only blocks");
+  assert.equal(node.sent.length, 0);
+  db.setKv("undercover_since", new Date(Date.now() - 16 * 60_000).toISOString());
+  await relayer.cycle();
   assert.match(db.haltState().reason ?? "", /below liabilities/);
   assert.deepEqual(chain.paused.sort(), ["bridge", "claim"]);
   assert.equal(node.sent.length, 0);
+});
+
+test("B2: a sweep in flight (shortfall < 15 min that recovers) never halts or pauses", async () => {
+  const { db, node, chain, relayer } = setup();
+  node.balance = 5;
+  chain.pending = [unwrapEv(0n)];
+  for (let i = 0; i < 4; i++) await relayer.cycle();
+  assert.equal(db.haltState().active, false);
+  assert.equal(chain.paused.length, 0);
+  node.balance = 100; // cold output confirmed / refill arrived
+  await relayer.cycle();
+  assert.equal(db.getKv("undercover_since") || "", "");
+  assert.equal(db.haltState().active, false);
+  assert.equal(chain.paused.length, 0);
 });
 
 test("A4: reserve unreadable -> no voucher, no payout, no halt", async () => {
@@ -502,4 +531,33 @@ test("A19: the network fee of every payout is audited, a too high one raises pay
   await new PayoutWorker(node, db, { enabled: true, maxUnits: 10n ** 20n, dailyUnits: 10n ** 20n, walletPassphrase: "", unlockSeconds: 5, maxNetworkFeeUnits: PEP }).run();
   assert.equal(db.getUnwrap(0)?.status, "paid");
   assert.match(db.getKv("payout_fee_high") ?? "", /fee 250000000/);
+});
+
+
+test("B1: smart-wallet unwrap invisible to the block scan: no halt/pause, getLogs backfill heals it", async () => {
+  const { db, node, chain, relayer } = setup();
+  node.balance = 500;
+  const ev = unwrapEv(0n);
+  chain.pending = [ev];
+  chain.getLogsDown = true;
+  chain.hidden.add((ev as { txHash: string }).txHash);
+  await relayer.cycle();
+  assert.equal(db.haltState().active, false, "mismatch while block-scanned ranges are pending must not halt");
+  assert.equal(chain.paused.length, 0);
+  assert.equal(node.sent.length, 0);
+  assert.ok(relayer.scanner.gaps().length > 0);
+  chain.getLogsDown = false;
+  await relayer.cycle();
+  assert.equal(relayer.scanner.gaps().length, 0);
+  assert.ok(db.getUnwrap(0), "backfill stored the unwrap");
+  assert.equal(db.haltState().active, false);
+  assert.equal(chain.paused.length, 0);
+});
+
+test("B3: WrapClaimed for an unknown wrapId also pauses wPEP transfers", async () => {
+  const { db, chain, relayer } = setup();
+  chain.pending = [{ kind: "claimed", wrapId: `0x${"99".repeat(32)}`, to: USER, amount: 5n * PEP, fee: 0n, txHash: `0x${"ee".repeat(32)}`, block: 901n }];
+  await relayer.cycle();
+  assert.match(db.haltState().reason ?? "", /unknown wrapId/);
+  assert.ok(chain.paused.includes("wpep"));
 });

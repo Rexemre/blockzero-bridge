@@ -7,6 +7,8 @@ import { BscScanner, type BscChain, type ChainLimits, type PauseTarget } from ".
 import { PayoutWorker, type PayoutConfig } from "./payout.js";
 
 export interface RelayerOptions {
+  /** Shortfall duration before the automatic halt + pause (default UNDERCOVER_HALT_MS, audit B2). */
+  undercoverHaltMs?: number;
   mode: "preview" | "live";
   depositsEnabled: boolean;
   network: PepNetwork;
@@ -49,6 +51,12 @@ export interface InvariantState {
 
 /** Consecutive reserve-below-liabilities measurements before the automatic halt + pause (see checkInvariants). */
 export const UNDERCOVER_HALT_AFTER = 2;
+/**
+ * ...and the shortfall must have lasted this long (audit B2): an own sweep hot -> cold (or refill) leaves the hot
+ * balance at once but reaches the watch-only cold address only with its first confirmation (~1 min), so a short dip
+ * blocks payouts/vouchers but must not pause the contracts (unpausing needs the admin).
+ */
+export const UNDERCOVER_HALT_MS = 15 * 60_000;
 
 export interface StepLog {
   step: string;
@@ -193,8 +201,9 @@ export class Relayer {
    * 1. Supply: wPEP totalSupply at the BSC scan cursor == Σ WrapClaimed.amount − Σ UnwrapRequested.amount of all
    *    events up to the cursor (exact, no tolerance: the fee stays in the supply on both sides). More supply =
    *    unbacked minting -> halt + pause incl. wPEP; less = a burn we did not record -> halt + pause.
-   * 2. Reserve: hot + cold >= liabilities. One shortfall blocks vouchers/payouts at once; UNDERCOVER_HALT_AFTER
-   *    consecutive ones halt + pause (one repeat only absorbs read races between node and BSC answers).
+   * 2. Reserve: hot + cold >= liabilities. One shortfall blocks vouchers/payouts at once; a shortfall seen
+   *    UNDERCOVER_HALT_AFTER times in a row and lasting UNDERCOVER_HALT_MS halts + pauses (absorbs read races and
+   *    own sweeps/refills in flight, audit B2).
    * Unreadable = not ok (fail closed), no halt. Returns null when ok, else the reason.
    */
   async checkInvariants(): Promise<string | null> {
@@ -217,6 +226,12 @@ export class Relayer {
     const explained = this.db.explainedSupplyAt(cur);
     st.supplyAtCursor = supply.toString();
     st.explainedSupply = explained.toString();
+    if (supply !== explained && this.scanner.gaps().length) {
+      // audit B1: part of the scanned range was only block-scanned (getLogs down), claims through smart wallets may
+      // be missing in the DB. Block vouchers/payouts, but no halt/pause until the getLogs backfill has run.
+      this.db.audit("supply_mismatch_pending_backfill", { cursor: cur.toString(), supply: supply.toString(), explained: explained.toString() });
+      return finish("supply mismatch pending getLogs backfill of block-scanned ranges");
+    }
     if (supply !== explained) {
       this.db.audit("supply_mismatch", { cursor: cur.toString(), supply: supply.toString(), explained: explained.toString() });
       if (supply > explained) this.db.setKv("pause_wpep", "1");
@@ -237,13 +252,17 @@ export class Relayer {
     if (reserve < r.liabilitiesUnits) {
       const n = Number(this.db.getKv("undercover_count") || "0") + 1;
       this.db.setKv("undercover_count", String(n));
-      if (n >= UNDERCOVER_HALT_AFTER) {
-        this.db.audit("reserve_below_liabilities", { reserve: reserve.toString(), liabilities: r.liabilitiesUnits.toString(), measurements: n });
-        this.db.halt(`reserve ${reserve} below liabilities ${r.liabilitiesUnits} (${n} measurements)`);
+      if (!this.db.getKv("undercover_since")) this.db.setKv("undercover_since", this.db.now());
+      const since = this.db.getKv("undercover_since") as string;
+      const lastedMs = Date.now() - Date.parse(since);
+      if (n >= UNDERCOVER_HALT_AFTER && lastedMs >= (this.o.undercoverHaltMs ?? UNDERCOVER_HALT_MS)) {
+        this.db.audit("reserve_below_liabilities", { reserve: reserve.toString(), liabilities: r.liabilitiesUnits.toString(), measurements: n, since });
+        this.db.halt(`reserve ${reserve} below liabilities ${r.liabilitiesUnits} (${n} measurements since ${since})`);
       }
       return finish(`reserve ${reserve} below liabilities ${r.liabilitiesUnits}`);
     }
     this.db.setKv("undercover_count", "0");
+    this.db.setKv("undercover_since", "");
     return finish(null);
   }
 

@@ -233,6 +233,14 @@ export class PepDb {
    * Supply the DB explains at BSC block `block`: Σ WrapClaimed.amount (gross; mints amount-fee to the user + fee to the
    * fee recipient) − Σ UnwrapRequested.amount (net; PepBridge burns amount-fee and only transfers the fee). Exact.
    */
+  hasClaim(wrapId: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM claims WHERE wrap_id = ?").get(wrapId.toLowerCase());
+  }
+
+  hasUnwrap(id: number): boolean {
+    return !!this.db.prepare("SELECT 1 FROM unwraps WHERE id = ?").get(id);
+  }
+
   explainedSupplyAt(block: bigint): bigint {
     const c = this.db.prepare("SELECT amount_units FROM claims WHERE bsc_block <= ?").all(Number(block)) as { amount_units: string }[];
     const u = this.db.prepare("SELECT amount_units FROM unwraps WHERE bsc_block <= ?").all(Number(block)) as { amount_units: string }[];

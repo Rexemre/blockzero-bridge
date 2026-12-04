@@ -157,6 +157,7 @@ export function createApi(relayer: Relayer, o: ApiOptions): Server {
       payoutFeeHigh: db.getKv("payout_fee_high") || null,
       reserveUnreadableSince: db.getKv("reserve_unreadable") || null,
       undercoverCount: Number(db.getKv("undercover_count") || "0"),
+      undercoverSince: db.getKv("undercover_since") || null,
       wpepPauseRequested: db.getKv("pause_wpep") === "1",
     };
   }

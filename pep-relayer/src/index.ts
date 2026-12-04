@@ -49,6 +49,7 @@ function build(): Relayer {
     contracts: { wPEP: config.bsc.wPEP, pepWrapClaim: config.bsc.claimContract, pepBridge: config.bsc.bridgeContract },
     bsc: { startBlock: config.bsc.startBlock, lagBlocks: config.bsc.scanLagBlocks, chunkBlocks: config.bsc.logChunkBlocks },
     voucherValiditySeconds: config.bsc.voucherValiditySeconds,
+    undercoverHaltMs: config.undercoverHaltMinutes * 60_000,
     signer,
     payout: {
       enabled: config.payoutsEnabled, maxUnits: config.payout.maxUnits, dailyUnits: config.payout.dailyUnits,
@@ -231,7 +232,7 @@ const run: Record<string, () => Promise<number | void>> = {
     if (!note) throw new Error('usage: unhalt "<why it is safe again>"');
     const db = new PepDb(config.dbPath);
     db.unhalt(note);
-    for (const k of ["claim_pause_tx", "bridge_pause_tx", "wpep_pause_tx", "pause_needed", "pause_wpep", "undercover_count"]) db.setKv(k, "");
+    for (const k of ["claim_pause_tx", "bridge_pause_tx", "wpep_pause_tx", "pause_needed", "pause_wpep", "undercover_count", "undercover_since"]) db.setKv(k, "");
     console.log("halt cleared (paused contracts stay paused until the admin unpauses them)");
   },
   "restore-guard": async () => {
