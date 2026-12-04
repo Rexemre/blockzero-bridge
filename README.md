@@ -1,18 +1,11 @@
-# Block Zero Bridge — BLOZ ↔ wBLOZ (BSC)
+# Block Zero Bridge — wrap BLOZ to wBLOZ (BEP-20) on BNB Smart Chain
 
-**Bitcoin-style BLOZ on your CPU · trade on BSC as wBLOZ**
+[![Bridge](https://img.shields.io/badge/bridge-bridge.bloz.org-blue)](https://bridge.bloz.org)
+[![Discord](https://img.shields.io/badge/chat-Discord-5865F2)](https://discord.gg/FbJzrwAU2W)
 
-Wrap native **BLOZ** (Block Zero mainnet, **RandomX CPU mining**) to **wBLOZ** (BEP-20 on BNB Smart Chain) for DEX liquidity.  
+Contracts, relayer and web UI of the official bridge between native **BLOZ** (Block Zero mainnet, RandomX CPU-mined) and **wBLOZ**, a BEP-20 token on BNB Smart Chain for DEX liquidity. 1:1, 8 decimals, **0 % bridge fee** per wrap and unwrap (`BRIDGE_FEE_BPS=0`). Unwrap burns wBLOZ and sends native BLOZ back.
 
-8 decimals. **0% bridge fee** per wrap and unwrap (`BRIDGE_FEE_BPS=0`). Unwrap burns wBLOZ and sends native BLOZ back.
-
-
-
-**Live UI:** https://bridge.bloz.org  
-
-**User guide:** [bridge-guide.md](https://github.com/Rexemre/blockzero-docs/blob/main/bridge-guide.md)  
-
-**Security:** [SECURITY.md](./SECURITY.md)
+**Live UI:** https://bridge.bloz.org · **User guide:** [bridge-guide.md](https://github.com/Rexemre/blockzero-docs/blob/main/bridge-guide.md) · **Security:** [SECURITY.md](./SECURITY.md)
 
 ## Official links
 
