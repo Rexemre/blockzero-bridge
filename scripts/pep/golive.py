@@ -27,11 +27,9 @@ PY = Path(r"C:\Users\Marlon\projekte\jarvis\.venv\Scripts\python.exe")
 CADDY = "/etc/caddy/sites/blockzero-bridge.caddy"
 REDIRECT = """	# wPEP live (Marlon 04.12.2026): old preview address -> /pep
 	redir /pep /pep/ 301
-	@pepPreview path /pep-preview /pep-preview/*
-	handle @pepPreview {
-		uri strip_prefix /pep-preview
-		redir * /pep{uri} 301
-	}
+	# {uri} in redir is the original URI (strip_prefix does not change it) -> regexp capture
+	@pepPreview path_regexp pepPreview ^/pep-preview(/.*)?$
+	redir @pepPreview /pep{re.pepPreview.1} 301
 
 """
 
