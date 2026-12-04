@@ -74,3 +74,14 @@ Freigaben. Gamehub-Anbindung zusätzlich 3-5 Tage.
   Reorg zurück in den Mempool (behoben), Gutschein-Gültigkeit 30 Tage → 72 h, Fensterzähler ehrlich dokumentiert,
   Float-Grenze bei Beträgen über 90 Mio. PEP (wirft jetzt). Offen für Stufe 3: `reorg_after_voucher` pausiert
   PepWrapClaim automatisch; «seen»-Einzahlungen, die aus dem Mempool fallen, per `gettransaction` nachprüfen.
+
+## Stand 04./05.12.2026 nachts (Task 20261204-220913-4f14, Marlons Ja 22:09 zu «live ohne Grenzen», Bedingung: keine offenen schweren Funde)
+- Prüfrunde 3 (frischer Agent, `jarvis/state/tmp/wpep-audit3.md`): 27 Funde, davon A1/A2 kritisch, A3-A8 hoch. Behoben
+  A3-A14, A16-A20 (Commits 7897c47, 9b18ff1, 063ee5a, 2df0636); Relayer prüft jetzt Umlauf + Reserve jede Runde und vor
+  jeder Auszahlung/jedem Gutschein und pausiert bei Abweichung automatisch (Claim, Bridge, bei Fremdprägung auch wPEP).
+- Prüfrunde 4 (`jarvis/state/tmp/wpep-audit4.md`): kein Fund mit Geldverlust; B1/B2 (Fehlalarm-Pausen), B3, B5 behoben
+  (e775734). A1/A2 = Governance-Risiko wie BLOZ K-1 (Admin-EOA, Schlüssel auch auf dem VPS), braucht Marlons Annahme
+  (Bedingungen: kein Pool/Listing, Hot ≤ 20 % sobald Kaltreserve, Kaltschlüssel nie auf dem VPS; bei Pool zuerst Safe+Timelock).
+- Not-Aus-Schlüssel 0x4cb17ab0338e182f570ee102bc978411b5c59224: PAUSER auf wPEP/PepWrapClaim/PepBridge, 0.00008 BNB.
+- Livegang in einem Lauf: `scripts/pep/golive.py --confirm` (Trockenlauf ohne Flag).
+- Offen: A15 Refund-Weg für `invalid`, A21 Backup-Takt, A23 eigener Dienstbenutzer, Push-Alarm, Kaltschlüssel, Puffer.
