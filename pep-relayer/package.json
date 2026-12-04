@@ -6,8 +6,11 @@
   "description": "PEP <-> wPEP bridge relayer (Pepecoin to BSC). Separate service and database from the BLOZ relayer.",
   "scripts": {
     "build": "tsc",
-    "start": "node dist/index.js",
+    "start": "node dist/index.js serve",
     "status": "tsx src/index.ts status",
+    "health": "tsx src/index.ts health",
+    "e2e": "tsx scripts/e2e.ts",
+    "fork-test": "tsx scripts/fork-test.ts",
     "test": "node --import tsx --test test/*.test.ts"
   },
   "dependencies": {

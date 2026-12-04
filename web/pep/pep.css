@@ -1,0 +1,64 @@
+/* wPEP page additions on top of ../styles.css (same design system as the BLOZ bridge). */
+.pep-banner {
+  position: relative; z-index: 2;
+  margin: 0; padding: 0.8rem 1.5rem;
+  font-size: 0.92rem; line-height: 1.5; text-align: center;
+  border-bottom: 1px solid var(--border);
+}
+.pep-banner--warn { background: rgba(240,180,41,0.12); color: #ffd98a; border-color: rgba(240,180,41,0.4); }
+.pep-banner--err  { background: rgba(232,93,93,0.16); color: #ffb3b3; border-color: rgba(232,93,93,0.5); }
+
+.pep-notpepe {
+  max-width: 640px; margin: 1rem auto 0; padding: 0.75rem 1rem;
+  border: 1px solid rgba(240,180,41,0.4); border-radius: var(--radius-sm);
+  background: rgba(240,180,41,0.07); color: var(--text);
+  font-size: 0.88rem; line-height: 1.5; text-align: left;
+}
+.pep-notpepe code, .steps code, .trust-list code { font-family: var(--mono); color: var(--cyan); }
+
+.pep-wallet-line { margin-top: 0.6rem; font-size: 0.82rem; color: var(--muted); font-family: var(--mono); word-break: break-all; }
+
+.pep-calc {
+  margin: 1.25rem 0; padding: 1rem;
+  background: var(--bg-deep); border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+.pep-calc label { display: block; font-size: 0.82rem; color: var(--muted); margin-bottom: 0.4rem; }
+.pep-calc-row { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+.pep-calc select {
+  background: var(--bg-elevated); color: var(--text); border: 1px solid var(--border-mid);
+  border-radius: var(--radius-sm); padding: 0.45rem 0.6rem; font: inherit;
+}
+.pep-calc-arrow { color: var(--muted); }
+.pep-calc-out { font-family: var(--mono); font-weight: 600; color: var(--teal); }
+
+.pep-deposit-label { font-size: 0.8rem; color: var(--muted); margin-bottom: 0.35rem; }
+.pep-deposit-row { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; margin-bottom: 0.6rem; }
+.pep-addr {
+  font-family: var(--mono); font-size: 0.95rem; color: var(--cyan);
+  word-break: break-all; overflow-wrap: anywhere; flex: 1 1 220px; min-width: 0;
+}
+
+.pep-amount-row { display: flex; gap: 0.5rem; align-items: stretch; }
+.pep-amount-row input { flex: 1 1 auto; min-width: 0; }
+
+.pep-ok   { color: var(--ok); }
+.pep-err  { color: var(--err); }
+.pep-warn { color: var(--warn); }
+
+.pep-h3 { font-family: var(--display); font-size: 1rem; letter-spacing: 0.04em; margin: 1.5rem 0 0.75rem; }
+
+.pep-light { display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 50%; margin-right: 0.4rem; vertical-align: middle; }
+.pep-light--ok   { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+.pep-light--err  { background: var(--err); box-shadow: 0 0 8px var(--err); }
+.pep-light--idle { background: var(--muted); }
+
+.pep-faq details { border-top: 1px solid var(--border); padding: 0.75rem 0; }
+.pep-faq details:first-of-type { border-top: 0; }
+.pep-faq summary { cursor: pointer; font-weight: 600; }
+.pep-faq details p { margin-top: 0.5rem; color: var(--muted); font-size: 0.9rem; line-height: 1.55; }
+.pep-faq a, .fineprint a, .trust-dl a { color: var(--cyan); }
+
+.trust-dl dd, .trust-dl dt, #contract-info dd { overflow-wrap: anywhere; word-break: break-word; }
+.wrap-value, .wrap-row { overflow-wrap: anywhere; }
+
+button[disabled] { cursor: not-allowed; }

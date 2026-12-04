@@ -1,10 +1,98 @@
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { privateKeyToAccount } from "viem/accounts";
 import { config } from "./config.js";
+import { PepDb } from "./db.js";
 import { HttpPepRpc } from "./pep-rpc.js";
+import { ViemBscChain } from "./bsc.js";
+import { Relayer } from "./service.js";
+import { createApi } from "./api.js";
 
 /**
- * Stage 1 entry point: read-only node check. The polling service (DepositWatcher + VoucherIssuer + payouts) is wired
- * in a later stage, after the testnet run; see docs/pep/FORTSCHRITT.md.
+ * wpep-relayer commands:
+ *   serve            poll loop (PEP watcher -> vouchers -> BSC scan -> payouts) + HTTP API on 127.0.0.1:3020
+ *   status           node sync state (read-only)
+ *   health           one JSON line for pep-health (node, cursors, halt, open/held/needs_review, reserve vs supply)
+ *   unhalt "<note>"  operator clears the halt switch (audited); PepWrapClaim is unpaused separately by the admin
  */
+function build(): Relayer {
+  if (config.dbPath !== ":memory:") mkdirSync(dirname(config.dbPath), { recursive: true });
+  const db = new PepDb(config.dbPath);
+  const rpc = new HttpPepRpc(config.pep.rpcUrl, config.pep.rpcUser, config.pep.rpcPassword);
+  const chain = new ViemBscChain({
+    chainId: config.bsc.chainId,
+    rpcUrls: config.bsc.rpcUrls,
+    timeoutMs: config.bsc.rpcTimeoutMs,
+    wPEP: config.bsc.wPEP,
+    claimContract: config.bsc.claimContract,
+    bridgeContract: config.bsc.bridgeContract,
+    pauserKey: config.bsc.pauserKey,
+  });
+  const signer = config.mode === "live" && config.bsc.signerKey ? privateKeyToAccount(config.bsc.signerKey) : null;
+  return new Relayer(rpc, db, chain, {
+    mode: config.mode,
+    depositsEnabled: config.depositsEnabled,
+    network: config.pep.network,
+    confirmations: config.pep.confirmations,
+    minDepositUnits: config.minDepositUnits,
+    maxClaimUnits: config.bsc.maxClaimUnits,
+    chainId: config.bsc.chainId,
+    contracts: { wPEP: config.bsc.wPEP, pepWrapClaim: config.bsc.claimContract, pepBridge: config.bsc.bridgeContract },
+    bsc: { startBlock: config.bsc.startBlock, lagBlocks: config.bsc.scanLagBlocks, chunkBlocks: config.bsc.logChunkBlocks },
+    voucherValiditySeconds: config.bsc.voucherValiditySeconds,
+    signer,
+    payout: { enabled: config.payoutsEnabled, maxUnits: config.payout.maxUnits, dailyUnits: config.payout.dailyUnits, walletPassphrase: config.pep.walletPassphrase, unlockSeconds: config.pep.unlockSeconds },
+    coldAddresses: config.pep.coldAddresses,
+    newAddressesPerHour: config.api.newAddressesPerHour,
+    walletPassphrase: config.pep.walletPassphrase,
+    unlockSeconds: config.pep.unlockSeconds,
+  });
+}
+
+async function serve(): Promise<void> {
+  const relayer = build();
+  console.log(`[wpep] mode=${config.mode} deposits=${relayer.depositsOpen} payouts=${config.payoutsEnabled} network=${config.pep.network} chain=${config.bsc.chainId} claim=${config.bsc.claimContract}`);
+  if (config.mode === "live" && !relayer.issuer) console.error("[wpep] live mode without PEP_CLAIM_SIGNER_KEY: no vouchers will be signed");
+  // watch-only cold reserve (idempotent; no rescan, the cold addresses are fresh)
+  for (const a of config.pep.coldAddresses) {
+    await relayer.rpc.importAddress(a, "reserve-cold", false).catch((e) => console.error(`[wpep] importaddress ${a}: ${e.message}`));
+  }
+  const api = createApi(relayer, { allowedOrigins: config.api.allowedOrigins, payoutsEnabled: config.payoutsEnabled });
+  api.listen(config.api.port, config.api.host, () => console.log(`[wpep] api on ${config.api.host}:${config.api.port}`));
+
+  let stopping = false;
+  const stop = () => {
+    stopping = true;
+    api.close();
+  };
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+
+  let lastErrors = "";
+  while (!stopping) {
+    const log = await relayer.cycle();
+    const errors = log.filter((s) => !s.ok).map((s) => `${s.step}: ${s.error}`).join(" | ");
+    // log changes only (one line per state, not one per 15 s poll)
+    if (errors !== lastErrors) {
+      if (errors) console.error(`[wpep] cycle issues: ${errors}`);
+      else console.log("[wpep] cycle ok");
+      lastErrors = errors;
+    }
+    // one line per step that changed something
+    for (const s of log) {
+      const info = s.info as Record<string, unknown> | number | undefined;
+      const busy =
+        typeof info === "number"
+          ? info > 0
+          : !!info && typeof info === "object" &&
+            (["newDeposits", "confirmed", "reorged", "claimed", "unwraps", "paid", "held", "needsReview", "reconciledClaims"].some((k) => (info[k] as number) > 0) ||
+              (Array.isArray(info.reorgAfterVoucher) && info.reorgAfterVoucher.length > 0));
+      if (s.ok && busy) console.log(`[wpep] ${s.step}: ${JSON.stringify(info, (_k, v) => (typeof v === "bigint" ? v.toString() : v))}`);
+    }
+    await new Promise((r) => setTimeout(r, config.pollMs));
+  }
+}
+
 async function status(): Promise<void> {
   const rpc = new HttpPepRpc(config.pep.rpcUrl, config.pep.rpcUser, config.pep.rpcPassword);
   const info = await rpc.getBlockchainInfo();
@@ -18,16 +106,96 @@ async function status(): Promise<void> {
     initialBlockDownload: info.initialblockdownload ?? null,
     peers,
     confirmationsRequired: config.pep.confirmations,
+    mode: config.mode,
   }, null, 2));
 }
 
+/** Read-only health snapshot for deploy/pep pep-health (exit 0 = ok, 1 = warn, 2 = alarm). */
+async function health(): Promise<number> {
+  const relayer = build();
+  const db = relayer.db;
+  const out: Record<string, unknown> = { ts: new Date().toISOString(), mode: config.mode };
+  const alarms: string[] = [];
+  const warns: string[] = [];
+  try {
+    const info = await relayer.rpc.getBlockchainInfo();
+    const peers = await relayer.rpc.getConnectionCount();
+    out.pep = { blocks: info.blocks, headers: info.headers, peers };
+    if (peers === 0) alarms.push("pep_node:peers");
+    if (info.headers - info.blocks > 5) warns.push("pep_node:behind");
+  } catch (e) {
+    alarms.push("pep_node:down");
+  }
+  const age = (k: string) => {
+    const v = db.getKv(k);
+    return v ? Math.round((Date.now() - Date.parse(v)) / 1000) : null;
+  };
+  out.lastCycleAgeS = age("last_cycle");
+  out.pepPollAgeS = age("pep_last_poll");
+  out.bscCursorAgeS = age("bsc_cursor_at");
+  out.bscCursor = db.getCursor("bsc_cursor");
+  out.bscTip = db.getKv("bsc_tip");
+  if ((out.lastCycleAgeS as number | null) === null || (out.lastCycleAgeS as number) > 300) alarms.push("relayer:stalled");
+  if ((out.bscCursorAgeS as number | null) !== null && (out.bscCursorAgeS as number) > 900) warns.push("bsc_cursor:stuck");
+  const halt = db.haltState();
+  out.halted = halt;
+  if (halt.active) alarms.push(`halted:${halt.reason}`);
+  if (db.getKv("pause_needed") === "1") alarms.push("pause_needed");
+  const gap = db.getKv("unwrap_gap");
+  if (gap) alarms.push(`unwrap_gap:${gap}`);
+  const deposits = db.countsByStatus("deposits");
+  const unwraps = db.countsByStatus("unwraps");
+  out.deposits = deposits;
+  out.unwraps = unwraps;
+  if (unwraps.needs_review) alarms.push(`unwraps:needs_review=${unwraps.needs_review}`);
+  if (unwraps.paying) warns.push(`unwraps:paying=${unwraps.paying}`);
+  if (unwraps.held) warns.push(`unwraps:held=${unwraps.held}`);
+  if (unwraps.invalid) warns.push(`unwraps:invalid=${unwraps.invalid}`);
+  if (deposits.orphan) warns.push(`deposits:orphan=${deposits.orphan}`);
+  if (deposits.over_cap) warns.push(`deposits:over_cap=${deposits.over_cap}`);
+  if (db.getKv("payout_waiting_funds")) warns.push("payout:waiting_for_funds");
+  const queuedOld = db.unwrapsByStatus("queued").filter((u) => Date.now() - Date.parse(u.created_at) > 3600_000).length;
+  if (queuedOld && config.payoutsEnabled) alarms.push(`unwraps:queued_over_1h=${queuedOld}`);
+  try {
+    const r = await relayer.reserve();
+    const reserve = r.hotUnits + r.coldUnits;
+    out.reserve = { hotUnits: r.hotUnits.toString(), coldUnits: r.coldUnits.toString(), totalSupplyUnits: r.totalSupplyUnits.toString(), surplusUnits: (reserve - r.totalSupplyUnits).toString() };
+    if (reserve < r.totalSupplyUnits) alarms.push("reserve:below_supply");
+  } catch (e) {
+    warns.push("reserve:unreadable");
+  }
+  out.alarms = alarms;
+  out.warnings = warns;
+  out.overall = alarms.length ? "alarm" : warns.length ? "warn" : "ok";
+  console.log(JSON.stringify(out));
+  return alarms.length ? 2 : warns.length ? 1 : 0;
+}
+
 const cmd = process.argv[2] ?? "status";
-if (cmd === "status") {
-  status().catch((e) => {
+const run: Record<string, () => Promise<number | void>> = {
+  serve,
+  status,
+  health,
+  unhalt: async () => {
+    const note = process.argv.slice(3).join(" ").trim();
+    if (!note) throw new Error('usage: unhalt "<why it is safe again>"');
+    const db = new PepDb(config.dbPath);
+    db.unhalt(note);
+    db.setKv("claim_pause_tx", "");
+    db.setKv("pause_needed", "");
+    console.log("halt cleared (PepWrapClaim stays paused until the admin unpauses it)");
+  },
+};
+if (!run[cmd]) {
+  console.error(`unknown command ${cmd} (available: ${Object.keys(run).join(", ")})`);
+  process.exit(2);
+}
+run[cmd]()
+  .then((code) => {
+    // exitCode instead of exit(): lets open HTTP keep-alive handles close (process.exit aborts on Windows libuv)
+    if (typeof code === "number") process.exitCode = code;
+  })
+  .catch((e) => {
     console.error(String(e));
     process.exit(1);
   });
-} else {
-  console.error(`unknown command ${cmd} (available: status)`);
-  process.exit(2);
-}

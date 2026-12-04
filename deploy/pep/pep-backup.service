@@ -1,0 +1,9 @@
+[Unit]
+Description=wPEP bridge: encrypted backup of hot wallet + relayer DB (age, tresor intake key)
+After=pepecoind.service
+Requires=pepecoind.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/wpep-ops/pep-backup.sh
+Nice=10

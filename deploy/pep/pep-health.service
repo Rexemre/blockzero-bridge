@@ -1,0 +1,10 @@
+[Unit]
+Description=wPEP bridge health check (node, wallet, relayer, reserve, backup)
+After=network-online.target pepecoind.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/wpep-ops/pep-health.py
+TimeoutStartSec=180
+Nice=5

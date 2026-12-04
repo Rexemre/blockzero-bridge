@@ -1,0 +1,165 @@
+import type { LocalAccount } from "viem";
+import type { PepDb } from "./db.js";
+import { isValidPepAddress, type PepNetwork } from "./pep-address.js";
+import { pepToUnits, RpcError, type PepRpc } from "./pep-rpc.js";
+import { DepositWatcher, VoucherIssuer } from "./watcher.js";
+import { BscScanner, type BscChain, type ChainLimits } from "./bsc.js";
+import { PayoutWorker, type PayoutConfig } from "./payout.js";
+
+export interface RelayerOptions {
+  mode: "preview" | "live";
+  depositsEnabled: boolean;
+  network: PepNetwork;
+  confirmations: number;
+  minDepositUnits: bigint;
+  /** Local ceiling; the effective one is min(this, PepWrapClaim.maxClaimAmount). */
+  maxClaimUnits: bigint;
+  chainId: number;
+  contracts: { wPEP: `0x${string}`; pepWrapClaim: `0x${string}`; pepBridge: `0x${string}` };
+  bsc: { startBlock: bigint; lagBlocks: bigint; chunkBlocks: bigint };
+  voucherValiditySeconds: number;
+  /** Voucher signer (live mode only). */
+  signer: LocalAccount | null;
+  payout: PayoutConfig;
+  coldAddresses: string[];
+  newAddressesPerHour: number;
+  walletPassphrase: string;
+  unlockSeconds: number;
+}
+
+export interface StepLog {
+  step: string;
+  ok: boolean;
+  info?: unknown;
+  error?: string;
+}
+
+/** Ties the pieces together; one `cycle()` = watcher -> vouchers -> BSC scan -> payouts. Each step fails alone. */
+export class Relayer {
+  readonly watcher: DepositWatcher;
+  readonly scanner: BscScanner;
+  readonly payout: PayoutWorker;
+  readonly issuer: VoucherIssuer | null;
+  limits: ChainLimits | null = null;
+  lastCycle: StepLog[] = [];
+  private pausing = false;
+
+  constructor(readonly rpc: PepRpc, readonly db: PepDb, readonly chain: BscChain, readonly o: RelayerOptions) {
+    this.watcher = new DepositWatcher(rpc, db, { confirmations: o.confirmations, maxClaimUnits: o.maxClaimUnits, minDepositUnits: o.minDepositUnits });
+    this.scanner = new BscScanner(chain, db, rpc, { ...o.bsc, network: o.network });
+    this.payout = new PayoutWorker(rpc, db, { ...o.payout, enabled: o.mode === "live" && o.payout.enabled });
+    this.issuer =
+      o.mode === "live" && o.signer
+        ? new VoucherIssuer(db, o.signer, {
+            chainId: o.chainId,
+            claimContract: o.contracts.pepWrapClaim,
+            validitySeconds: o.voucherValiditySeconds,
+            minDepositUnits: o.minDepositUnits,
+            confirmations: o.confirmations,
+          })
+        : null;
+  }
+
+  get depositsOpen(): boolean {
+    return this.o.mode === "live" && this.o.depositsEnabled && !!this.issuer && !this.db.haltState().active;
+  }
+
+  /** Effective claim ceiling (keeps the watcher's over_cap rule in line with the contract). */
+  private applyLimits(l: ChainLimits): void {
+    this.limits = l;
+    const eff = l.maxClaimUnits < this.o.maxClaimUnits ? l.maxClaimUnits : this.o.maxClaimUnits;
+    this.watcher.cfg.maxClaimUnits = eff;
+  }
+
+  /** PepWrapClaim.pause() once after a halt caused by reorg_after_voucher / unknown claim. */
+  async guard(): Promise<StepLog> {
+    const h = this.db.haltState();
+    if (!h.active || this.db.getKv("claim_pause_tx") || this.pausing) return { step: "guard", ok: true, info: h.active ? "paused already handled" : "not halted" };
+    this.pausing = true;
+    try {
+      const hash = await this.chain.pauseClaim();
+      if (hash === null) {
+        if (this.db.getKv("pause_needed") !== "1") {
+          this.db.setKv("pause_needed", "1");
+          this.db.audit("pause_needed", { reason: h.reason });
+        }
+        console.error(`[wpep] HALTED (${h.reason}): PepWrapClaim must be paused by hand (no PEP_PAUSER_KEY) -> pause_needed`);
+        return { step: "guard", ok: false, error: "pause_needed" };
+      }
+      this.db.setKv("claim_pause_tx", hash);
+      this.db.setKv("pause_needed", "");
+      this.db.audit("claim_paused", { tx: hash, reason: h.reason });
+      console.error(`[wpep] HALTED (${h.reason}): PepWrapClaim paused, tx ${hash}`);
+      return { step: "guard", ok: true, info: { pauseTx: hash } };
+    } finally {
+      this.pausing = false;
+    }
+  }
+
+  async cycle(): Promise<StepLog[]> {
+    const log: StepLog[] = [];
+    const step = async (name: string, fn: () => Promise<unknown>) => {
+      try {
+        log.push({ step: name, ok: true, info: await fn() });
+      } catch (e) {
+        log.push({ step: name, ok: false, error: e instanceof Error ? e.message.slice(0, 300) : String(e) });
+      }
+    };
+    await step("limits", async () => {
+      const l = await this.chain.limits();
+      this.applyLimits(l);
+      return { feeBps: l.feeBps, claimPaused: l.claimPaused };
+    });
+    await step("watcher", () => this.watcher.poll());
+    log.push(await this.guard().catch((e) => ({ step: "guard", ok: false, error: String(e) })));
+    if (this.issuer) await step("vouchers", () => this.issuer!.issue());
+    await step("bsc", () => this.scanner.scan());
+    log.push(await this.guard().catch((e) => ({ step: "guard", ok: false, error: String(e) })));
+    await step("payout", () => this.payout.run());
+    this.db.setKv("last_cycle", this.db.now());
+    this.lastCycle = log;
+    return log;
+  }
+
+  // ---- used by the API ----
+
+  async depositAddress(evm: string, now = new Date()): Promise<string> {
+    const existing = this.db.depositAddressFor(evm);
+    if (existing) return existing;
+    const since = new Date(now.getTime() - 3600_000).toISOString();
+    if (this.db.addressesCreatedSince(since) >= this.o.newAddressesPerHour) throw new RateLimited();
+    let addr: string;
+    try {
+      addr = await this.rpc.getNewAddress(`wpep-dep-${evm.toLowerCase()}`);
+    } catch (e) {
+      // encrypted wallet with an empty keypool: refill (needs a short unlock) and retry once
+      if (!(e instanceof RpcError && e.code === -12) || !this.o.walletPassphrase) throw e;
+      await this.rpc.walletPassphrase(this.o.walletPassphrase, this.o.unlockSeconds);
+      try {
+        await this.rpc.keypoolRefill(200);
+      } finally {
+        await this.rpc.walletLock().catch(() => undefined);
+      }
+      addr = await this.rpc.getNewAddress(`wpep-dep-${evm.toLowerCase()}`);
+    }
+    if (!isValidPepAddress(addr, this.o.network)) throw new Error(`node returned an address that fails the offline check: ${addr}`);
+    this.db.addDepositAddress(addr, evm);
+    return addr;
+  }
+
+  async reserve(): Promise<{ hotUnits: bigint; coldUnits: bigint; totalSupplyUnits: bigint }> {
+    const hotUnits = pepToUnits(await this.rpc.getBalance(1));
+    let coldUnits = 0n;
+    if (this.o.coldAddresses.length) {
+      for (const u of await this.rpc.listUnspent(1, this.o.coldAddresses)) coldUnits += pepToUnits(u.amount);
+    }
+    const totalSupplyUnits = await this.chain.totalSupply();
+    return { hotUnits, coldUnits, totalSupplyUnits };
+  }
+}
+
+export class RateLimited extends Error {
+  constructor() {
+    super("rate limited");
+  }
+}

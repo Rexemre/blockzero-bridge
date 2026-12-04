@@ -1,0 +1,24 @@
+# wPEP relayer (PEP <-> wPEP on BSC). Separate service + SQLite from the BLOZ relayer (blockzero-bridge).
+# Install: code to /opt/wpep-relayer (npm ci && npm run build), secrets in /etc/wpep-relayer.env (chmod 600),
+#   cp deploy/pep/wpep-relayer.service /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now wpep-relayer
+# Default PEP_MODE=preview: read-only, no deposit addresses, no vouchers, no payouts.
+[Unit]
+Description=wPEP bridge relayer (Pepecoin <-> BSC)
+After=network-online.target pepecoind.service
+Wants=network-online.target pepecoind.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/wpep-relayer
+EnvironmentFile=/etc/wpep-relayer.env
+ExecStart=/usr/bin/node dist/index.js serve
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/opt/wpep-relayer/data
+
+[Install]
+WantedBy=multi-user.target

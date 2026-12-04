@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 export const PEP_VERSIONS = {
   main: { p2pkh: 56, p2sh: 22 }, // "P…" and "9…"/"A…"
   test: { p2pkh: 113, p2sh: 196 },
+  regtest: { p2pkh: 111, p2sh: 196 }, // measured on a v1.1.0 -regtest node ("m…"/"n…")
 } as const;
 
 export type PepNetwork = keyof typeof PEP_VERSIONS;

@@ -7,6 +7,29 @@ import Database from "better-sqlite3";
  */
 export type DepositStatus = "seen" | "confirmed" | "voucher_signed" | "claimed" | "reorged" | "orphan" | "over_cap";
 
+/**
+ * queued -> paying (set BEFORE sendtoaddress) -> paid. held: above the per-unwrap or daily payout limit (manual);
+ * invalid: destination failed the offline or node address check (never paid automatically);
+ * needs_review: crashed between "paying" and storing the txid and no wallet tx with our comment was found (never resent).
+ */
+export type UnwrapStatus = "queued" | "paying" | "paid" | "held" | "invalid" | "needs_review";
+
+export interface UnwrapRow {
+  id: number;
+  evm_tx: string;
+  bsc_block: number;
+  user: string;
+  amount_units: string;
+  fee_units: string;
+  pep_address: string;
+  status: UnwrapStatus;
+  pep_txid: string | null;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+  paid_at: string | null;
+}
+
 export interface DepositRow {
   txid: string;
   vout: number;
@@ -51,6 +74,25 @@ CREATE TABLE IF NOT EXISTS vouchers (
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS cursor (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS unwraps (
+  id INTEGER PRIMARY KEY,
+  evm_tx TEXT NOT NULL,
+  bsc_block INTEGER NOT NULL,
+  user TEXT NOT NULL,
+  amount_units TEXT NOT NULL,
+  fee_units TEXT NOT NULL,
+  pep_address TEXT NOT NULL,
+  status TEXT NOT NULL,
+  pep_txid TEXT,
+  error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  paying_at TEXT,
+  paid_at TEXT
+);
+CREATE INDEX IF NOT EXISTS unwraps_user ON unwraps(user);
+CREATE INDEX IF NOT EXISTS unwraps_status ON unwraps(status);
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- Append-only audit trail: every state change of a deposit, voucher or payout lands here.
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -71,6 +113,15 @@ export class PepDb {
     this.db = new Database(path);
     this.db.pragma("journal_mode = WAL");
     this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  /** Idempotent column additions for databases created by an earlier stage. */
+  private migrate(): void {
+    const cols = (t: string) => new Set((this.db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name));
+    const u = cols("unwraps");
+    if (!u.has("paying_at")) this.db.exec("ALTER TABLE unwraps ADD COLUMN paying_at TEXT");
+    if (!u.has("paid_at")) this.db.exec("ALTER TABLE unwraps ADD COLUMN paid_at TEXT");
   }
 
   now(): string {
@@ -144,6 +195,118 @@ export class PepDb {
 
   setCursor(key: string, value: string): void {
     this.db.prepare("INSERT INTO cursor (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+  }
+
+  depositByWrapId(wrapId: string): DepositRow | undefined {
+    return this.db.prepare("SELECT * FROM deposits WHERE wrap_id = ?").get(wrapId.toLowerCase()) as DepositRow | undefined;
+  }
+
+  depositsFor(evmAddress: string): DepositRow[] {
+    return this.db.prepare("SELECT * FROM deposits WHERE evm_address = ? ORDER BY first_seen").all(evmAddress.toLowerCase()) as DepositRow[];
+  }
+
+  /** WrapClaimed seen on BSC (or claimed(wrapId) == true): final state of a deposit. */
+  markClaimed(wrapId: string, evmTx: string | null): boolean {
+    const d = this.depositByWrapId(wrapId);
+    if (!d || d.status === "claimed") return false;
+    this.db.prepare("UPDATE deposits SET status = 'claimed', updated_at = ? WHERE txid = ? AND vout = ?").run(this.now(), d.txid, d.vout);
+    this.audit("deposit_status", { txid: d.txid, vout: d.vout, from: d.status, to: "claimed", evmTx });
+    return true;
+  }
+
+  // ---- unwraps ----
+
+  getUnwrap(id: number): UnwrapRow | undefined {
+    return this.db.prepare("SELECT * FROM unwraps WHERE id = ?").get(id) as UnwrapRow | undefined;
+  }
+
+  /** Inserts an UnwrapRequested event once (idempotent on the on-chain id). Returns false if already known. */
+  insertUnwrap(u: { id: number; evmTx: string; bscBlock: number; user: string; amountUnits: bigint; feeUnits: bigint; pepAddress: string; status: UnwrapStatus; error?: string | null }): boolean {
+    const t = this.now();
+    const r = this.db.prepare(
+      `INSERT OR IGNORE INTO unwraps (id, evm_tx, bsc_block, user, amount_units, fee_units, pep_address, status, pep_txid, error, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+    ).run(u.id, u.evmTx, u.bscBlock, u.user.toLowerCase(), u.amountUnits.toString(), u.feeUnits.toString(), u.pepAddress, u.status, u.error ?? null, t, t);
+    if (r.changes === 0) return false;
+    this.audit("unwrap_requested", { id: u.id, evmTx: u.evmTx, bscBlock: u.bscBlock, user: u.user.toLowerCase(), amount: u.amountUnits.toString(), fee: u.feeUnits.toString(), pepAddress: u.pepAddress, status: u.status, error: u.error ?? null });
+    return true;
+  }
+
+  setUnwrapStatus(id: number, status: UnwrapStatus, extra: { pepTxid?: string; error?: string | null } = {}): void {
+    const prev = this.getUnwrap(id);
+    if (!prev) throw new Error(`unknown unwrap ${id}`);
+    const t = this.now();
+    this.db.prepare(
+      `UPDATE unwraps SET status = @status, pep_txid = COALESCE(@txid, pep_txid), error = @error, updated_at = @t,
+         paying_at = CASE WHEN @status = 'paying' THEN @t ELSE paying_at END,
+         paid_at = CASE WHEN @status = 'paid' THEN @t ELSE paid_at END
+       WHERE id = @id`,
+    ).run({ status, txid: extra.pepTxid ?? null, error: extra.error ?? null, t, id });
+    this.audit("unwrap_status", { id, from: prev.status, to: status, pepTxid: extra.pepTxid ?? prev.pep_txid, error: extra.error ?? null });
+  }
+
+  unwrapsByStatus(status: UnwrapStatus): UnwrapRow[] {
+    return this.db.prepare("SELECT * FROM unwraps WHERE status = ? ORDER BY id").all(status) as UnwrapRow[];
+  }
+
+  unwrapsFor(evmAddress: string): UnwrapRow[] {
+    return this.db.prepare("SELECT * FROM unwraps WHERE user = ? ORDER BY id").all(evmAddress.toLowerCase()) as UnwrapRow[];
+  }
+
+  maxUnwrapId(): number | null {
+    return (this.db.prepare("SELECT MAX(id) AS m FROM unwraps").get() as { m: number | null }).m;
+  }
+
+  unwrapCount(): number {
+    return (this.db.prepare("SELECT COUNT(*) AS n FROM unwraps").get() as { n: number }).n;
+  }
+
+  /** Sum of payouts started (paying/paid/needs_review) at or after `sinceIso`, for the rolling daily limit. */
+  payoutsSince(sinceIso: string): bigint {
+    const rows = this.db.prepare(
+      "SELECT amount_units FROM unwraps WHERE status IN ('paying','paid','needs_review') AND paying_at >= ?",
+    ).all(sinceIso) as { amount_units: string }[];
+    return rows.reduce((a, r) => a + BigInt(r.amount_units), 0n);
+  }
+
+  // ---- halt switch ----
+
+  getKv(key: string): string | null {
+    const r = this.db.prepare("SELECT value FROM kv WHERE key = ?").get(key) as { value: string } | undefined;
+    return r?.value ?? null;
+  }
+
+  setKv(key: string, value: string): void {
+    this.db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+  }
+
+  /** Halt = no new vouchers, no payouts. Cleared only by an operator (`index.ts unhalt "<note>"`). First reason wins. */
+  halt(reason: string): boolean {
+    if (this.getKv("halted") === "1") return false;
+    this.setKv("halted", "1");
+    this.setKv("halted_reason", reason);
+    this.setKv("halted_since", this.now());
+    this.audit("halted", { reason });
+    return true;
+  }
+
+  unhalt(operatorNote: string): void {
+    this.audit("unhalted", { note: operatorNote, previousReason: this.getKv("halted_reason") });
+    this.setKv("halted", "0");
+  }
+
+  haltState(): { active: boolean; reason: string | null; since: string | null } {
+    const active = this.getKv("halted") === "1";
+    return { active, reason: active ? this.getKv("halted_reason") : null, since: active ? this.getKv("halted_since") : null };
+  }
+
+  countsByStatus(table: "deposits" | "unwraps"): Record<string, number> {
+    const rows = this.db.prepare(`SELECT status, COUNT(*) AS n FROM ${table} GROUP BY status`).all() as { status: string; n: number }[];
+    return Object.fromEntries(rows.map((r) => [r.status, r.n]));
+  }
+
+  addressesCreatedSince(sinceIso: string): number {
+    return (this.db.prepare("SELECT COUNT(*) AS n FROM deposit_addresses WHERE created_at >= ?").get(sinceIso) as { n: number }).n;
   }
 
   auditCount(): number {

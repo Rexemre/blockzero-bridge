@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <script>
+    /* Relative assets need a trailing slash (/pep -> /pep/). */
+    (function () {
+      var p = location.pathname;
+      if (!/\/$/.test(p) && !/\.html?$/.test(p)) location.replace(p + "/" + location.search + location.hash);
+    })();
+  </script>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>wPEP Bridge — Wrapped PEP (Pepecoin) on BNB Smart Chain</title>
+  <meta name="description" content="Wrap native Pepecoin (PEP) to wPEP on BNB Smart Chain and back. Custodial bridge operated by Block Zero, reserve publicly verifiable. Not the PEPE memecoin." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Rajdhani:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <link rel="icon" href="https://bloz.org/favicon.ico?v=11" sizes="any" />
+  <link rel="icon" type="image/png" sizes="32x32" href="https://bloz.org/assets/favicon-32.png?v=11" />
+  <meta name="theme-color" content="#05070A" />
+  <link rel="stylesheet" href="../styles.css?v=3" />
+  <link rel="stylesheet" href="./pep.css?v=1" />
+  <style id="bz-suite-fallback">nav.bz-suite{display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px;padding:10px 24px;background:#05070a;border-bottom:1px solid rgba(111,231,255,.16);font-family:sans-serif}nav.bz-suite a{color:#bfc7d5;text-decoration:none}nav.bz-suite .bz-suite-brand img{height:40px;width:auto;vertical-align:middle}nav.bz-suite .bz-suite-links{display:flex;flex-wrap:wrap;gap:6px 18px}nav.bz-suite a.active{color:#2ee6a8}nav.bz-suite .bz-suite-live{display:none}</style>
+  <link rel="stylesheet" href="https://bloz.org/assets/bloz-header.css?v=30" />
+</head>
+<body>
+  <nav class="bz-suite" aria-label="Block Zero sites">
+    <a class="bz-suite-brand" href="https://bloz.org">
+      <img src="https://bloz.org/assets/bloz-logo-nav.png" alt="Block Zero" height="52" />
+      <span>Block Zero</span>
+    </a>
+    <div class="bz-suite-links"><div class="bz-dd" data-key="network"><a class="bz-dd-top" href="https://bloz.org/">Network</a><div class="bz-dd-menu" id="bz-dd-network"><a href="https://bloz.org/" class="bz-dd-self">Overview</a><a href="https://bloz.org/#launch">Genesis</a><a href="https://bloz.org/#what">About</a><a href="https://bloz.org/#params">Parameters</a><a href="https://explorer.bloz.org">Explorer</a><a href="https://github.com/Rexemre/blockzero-docs" target="_blank" rel="noopener">Docs</a></div></div><div class="bz-dd" data-key="get"><a class="bz-dd-top" href="https://bloz.org/#mining">Get BLOZ</a><div class="bz-dd-menu" id="bz-dd-get"><a href="https://bloz.org/#mining" class="bz-dd-self">Mine<small>Wallet mining in 3 beginner steps</small></a><a href="https://bloz.org/buy/">Buy<small>wBLOZ on PancakeSwap / MetaMask</small></a><a href="https://bridge.bloz.org">Bridge<small>BLOZ ↔ wBLOZ, 1:1</small></a><a href="https://bloz.org/wallet/">Download wallet<small>Windows · Linux · macOS</small></a></div></div><div class="bz-dd" data-key="community"><a class="bz-dd-top" href="https://bloz.org/community/">Community</a><div class="bz-dd-menu" id="bz-dd-community"><a href="https://bloz.org/community/" class="bz-dd-self">Projects</a><a href="https://bloz.org/community/ai/">AI assistant</a><a href="https://bloz.org/community/badges/">Badges</a><a href="https://bloz.org/community/fund/">Fund transparency<small>Development, Growth &amp; Community funds: income and payments</small></a><a href="https://bloz.org/community/help/">Help &amp; guide</a><a href="https://bloz.org/community/start/" class="bz-dd-cta">Start a project<small>Free for verified members</small></a></div></div></div>
+    <span class="bz-suite-live"><span class="dot"></span><span id="suite-height">MAINNET LIVE</span></span>
+  </nav>
+  <div class="bg-glow" aria-hidden="true"></div>
+
+  <div id="banner-halted" class="pep-banner pep-banner--err" role="alert" hidden>
+    <strong>Bridge paused.</strong> <span id="halted-reason">Safety stop by the operator.</span>
+    All wrap, claim and unwrap actions are switched off until the check is finished. Deposits and unwraps already made are recorded and are processed after the check.
+  </div>
+  <div id="banner-preview" class="pep-banner pep-banner--warn" role="status" hidden>
+    <strong>Preview – deposits are not open yet.</strong> This page shows the live contracts and the live reserve,
+    but no deposit addresses are handed out. Please do not send PEP anywhere yet.
+  </div>
+  <div id="banner-api" class="pep-banner pep-banner--err" role="status" hidden>
+    Bridge service unreachable right now. Actions are disabled; please try again in a few minutes.
+  </div>
+
+  <main class="main">
+
+    <section class="hero">
+      <span class="hero-eyebrow">Pepecoin ↔ BNB Smart Chain</span>
+      <h1>Wrapped PEP <span class="text-grad-bridge">(Pepecoin)</span></h1>
+      <p class="hero-desc">
+        Wrap native <strong>Pepecoin (PEP)</strong> to <strong>wPEP</strong> (BEP-20) on BNB Smart Chain and unwrap
+        back to native PEP. 1 wPEP is backed by 1 PEP held in custody by Block Zero.
+      </p>
+
+      <div class="pep-notpepe" role="note">
+        <strong>Not PEPE.</strong> wPEP is a wrapped version of the Pepecoin blockchain coin (PEP, addresses start
+        with <code>P</code>). It is <strong>not</strong> the ERC-20 memecoin “PEPE” and <strong>not</strong> an
+        official token of the Pepecoin project.
+      </div>
+
+      <div id="reserves" class="reserves">Loading reserve…</div>
+
+      <div class="hero-badges">
+        <span class="hero-badge teal"><strong id="badge-fee">0.8%</strong>&nbsp;bridge fee</span>
+        <span class="hero-badge" id="badge-backed">Reserve: loading…</span>
+        <span class="hero-badge"><strong id="badge-conf">60</strong>&nbsp;PEP confirmations</span>
+        <span class="hero-badge">Custodial · publicly verifiable</span>
+      </div>
+
+      <div class="hero-actions">
+        <button id="connect" class="btn-connect">Connect Wallet</button>
+      </div>
+      <p id="wallet-line" class="pep-wallet-line" hidden></p>
+    </section>
+
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-tab="wrap" role="tab">⬆ Wrap PEP → wPEP</button>
+      <button class="tab" data-tab="unwrap" role="tab">⬇ Unwrap wPEP → PEP</button>
+    </div>
+
+    <!-- ============ WRAP ============ -->
+    <section id="panel-wrap" class="panel">
+      <h2>Wrap PEP → wPEP</h2>
+      <ol class="steps">
+        <li>Connect your wallet (MetaMask) on <strong>BNB Smart Chain</strong>.</li>
+        <li>Get your personal <strong>PEP deposit address</strong>. It stays linked to your wallet; you can reuse it.</li>
+        <li>Send native PEP from any Pepecoin wallet. Minimum <span id="w-min">10</span> PEP, maximum <span id="w-max">10,000</span> PEP per deposit.</li>
+        <li>After <span id="w-conf">60</span> confirmations (about 1 hour) a <strong>claim voucher</strong> appears below.</li>
+        <li>Click <strong>Claim wPEP</strong> within 72 hours. You pay a small BNB gas fee; the 0.8% bridge fee is deducted in the contract.</li>
+      </ol>
+
+      <div class="pep-calc">
+        <label for="calc-wrap">Example: if you deposit</label>
+        <div class="pep-calc-row">
+          <select id="calc-wrap" aria-label="Example deposit amount">
+            <option value="10">10 PEP</option>
+            <option value="100" selected>100 PEP</option>
+            <option value="1000">1,000 PEP</option>
+            <option value="10000">10,000 PEP</option>
+          </select>
+          <span class="pep-calc-arrow">→</span>
+          <span id="calc-wrap-out" class="pep-calc-out">99.2 wPEP</span>
+        </div>
+        <p id="calc-wrap-note" class="unwrap-note">Bridge fee 0.8% = 0.8 wPEP. Plus BNB gas for the claim.</p>
+      </div>
+
+      <button id="get-address" class="btn btn-primary" disabled>Get my PEP deposit address</button>
+      <p id="wrap-hint" class="unwrap-note">Connect your wallet above first.</p>
+      <div id="deposit-box" class="result pep-deposit" hidden>
+        <div class="pep-deposit-label">Your PEP deposit address</div>
+        <div class="pep-deposit-row">
+          <code id="deposit-address" class="pep-addr"></code>
+          <button id="copy-address" class="btn btn-small" type="button">Copy</button>
+        </div>
+        <p class="unwrap-note">Send only native <strong>Pepecoin (PEP)</strong> to this address. Other coins sent here are lost.
+          Amounts below the minimum or above the maximum are not minted automatically and need a manual review.</p>
+      </div>
+
+      <div id="wrap-history" class="history"></div>
+    </section>
+
+    <!-- ============ UNWRAP ============ -->
+    <section id="panel-unwrap" class="panel" hidden>
+      <h2>Unwrap wPEP → PEP</h2>
+      <ol class="steps">
+        <li>Connect MetaMask on <strong>BNB Smart Chain</strong> with wPEP in your wallet.</li>
+        <li>Choose the amount and paste your Pepecoin receive address (starts with <code>P</code>).</li>
+        <li>Approve wPEP (first time) and confirm the unwrap. You pay BNB gas.</li>
+        <li>Block Zero sends native PEP to your address, usually within minutes.</li>
+      </ol>
+      <p id="unwrap-balance" class="unwrap-balance">Connect your wallet to see your wPEP balance.</p>
+
+      <label for="unwrap-amount">Amount (wPEP)</label>
+      <div class="pep-amount-row">
+        <input id="unwrap-amount" type="text" inputmode="decimal" placeholder="100" autocomplete="off" />
+        <button id="unwrap-max" class="btn btn-small" type="button" disabled>Max</button>
+      </div>
+      <p id="unwrap-estimate" class="unwrap-note" aria-live="polite">Minimum <span id="u-min">10</span> wPEP.</p>
+
+      <label for="unwrap-addr">Your Pepecoin address</label>
+      <input id="unwrap-addr" type="text" placeholder="P…" autocomplete="off" spellcheck="false" />
+      <p id="unwrap-addr-hint" class="unwrap-note" aria-live="polite"></p>
+
+      <button id="do-unwrap" class="btn btn-primary" disabled>Unwrap to PEP</button>
+      <div id="unwrap-status" class="result" hidden></div>
+      <div id="unwrap-history" class="history"></div>
+    </section>
+
+    <!-- ============ CUSTODY + RESERVE ============ -->
+    <section class="panel trust" id="custody">
+      <h2>How custody works</h2>
+      <p class="lede-small">This is a <strong>custodial</strong> bridge. Please read this before you use it.</p>
+      <ul class="trust-list">
+        <li><strong>Who holds the PEP:</strong> every PEP you deposit is held by Block Zero, partly in a hot wallet on the bridge
+          server (for payouts) and mostly in a <strong>2-of-3 multisig cold reserve</strong> whose keys are kept in separate places.</li>
+        <li><strong>Backing:</strong> 1 wPEP is backed by 1 PEP. No contract enforces this on the Pepecoin side; you rely on
+          Block Zero keeping the reserve. That is why the reserve is published below and can be checked by anyone.</li>
+        <li><strong>Not trustless:</strong> the bridge operator can pause the contracts, and payouts depend on Block Zero’s
+          servers and keys. If the operator fails, is hacked or stops, wPEP may lose its backing.</li>
+        <li><strong>On-chain safety rails:</strong> wPEP can only be minted by the claim contract, once per Pepecoin deposit,
+          with a per-deposit maximum and a daily mint limit. Unwrap destinations are checked on-chain, so typos revert before anything is burned.</li>
+        <li><strong>Fees:</strong> <span class="fee-bps-text">0.8%</span> on wrap and on unwrap (paid in wPEP to the bridge fee address, so the fee stays backed too),
+          plus network costs: BNB gas on BSC and the Pepecoin network fee on payouts.</li>
+      </ul>
+
+      <h3 class="pep-h3">Public reserve proof</h3>
+      <dl id="reserve-dl" class="trust-dl"></dl>
+      <p class="fineprint">Formula: <code>hot wallet + cold reserve ≥ wPEP totalSupply</code>. The hot wallet also holds deposits
+        that are confirmed but not yet claimed, so the reserve can be higher than the supply. Compare
+        <a id="link-supply" href="https://bscscan.com/token/0xFb9E713401B7b9Eb60901e6528Cb59c1149Ccf3F" target="_blank" rel="noopener">wPEP totalSupply on BscScan</a>
+        with the cold reserve address on a Pepecoin explorer (links above). <span id="reserve-note"></span></p>
+    </section>
+
+    <!-- ============ FAQ ============ -->
+    <section class="panel pep-faq" id="faq">
+      <h2>FAQ</h2>
+      <details><summary>How long does a wrap take?</summary>
+        <p>Pepecoin makes a block about every minute. We wait for <span class="conf-text">60</span> confirmations (about 1 hour) before your
+          claim voucher appears. Claiming on BSC takes a few seconds.</p></details>
+      <details><summary>What does it cost?</summary>
+        <p><span class="fee-bps-text">0.8%</span> bridge fee on wrap and on unwrap, plus BNB gas on BSC (you pay it in your wallet) and, on unwrap,
+          the Pepecoin network fee, which is deducted from the PEP you receive.</p></details>
+      <details><summary>Are there limits?</summary>
+        <p id="faq-limits">Minimum 10 PEP per deposit, maximum 10,000 PEP per deposit, a daily mint limit for all users together,
+          and a minimum unwrap of 10 wPEP. Larger deposits are not lost but need a manual review.</p></details>
+      <details><summary>What if something goes wrong?</summary>
+        <p>Nothing is refunded automatically. Deposits that are too small, too large, sent to an unknown address or affected by a
+          Pepecoin chain reorganisation are held and reviewed by hand. If the bridge detects something unusual it pauses itself.
+          If your voucher expires before you claim, contact us with the Pepecoin transaction id; one deposit can be minted only once.</p></details>
+      <details><summary>I do not see wPEP in MetaMask.</summary>
+        <p>MetaMask does not show new tokens by itself. After your claim click <strong>Add wPEP to MetaMask</strong> (8 decimals).</p></details>
+      <details><summary>Contact</summary>
+        <p>Questions or a stuck transfer: ask in the <a href="https://bloz.org/community/help/">Block Zero help centre</a>.
+          Include your BSC address and the Pepecoin transaction id; never share seed phrases or private keys.</p></details>
+    </section>
+
+    <section class="contracts">
+      <h2>Contracts (BSC)</h2>
+      <dl id="contract-info"></dl>
+      <p class="fineprint" style="margin-top:0.75rem">Only use these contract addresses. Only send PEP to a deposit address shown on this page for your own wallet.</p>
+    </section>
+
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/ethers@6.13.5/dist/ethers.umd.min.js"></script>
+  <script src="https://bloz.org/assets/bloz-header.js?v=33" defer></script>
+  <script src="./pep-address.js?v=1"></script>
+  <script src="./pep.js?v=1"></script>
+</body>
+</html>
