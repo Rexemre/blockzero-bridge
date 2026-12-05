@@ -219,6 +219,8 @@
     <!-- ============ FAQ ============ -->
     <section class="panel pep-faq" id="faq">
       <h2>FAQ</h2>
+      <details open><summary>Warning: new bridge, test with small amounts first</summary>
+        <p>This bridge is freshly live. Please start with a small test amount before moving more, double-check your Pepecoin and BSC addresses, and never share seed phrases or private keys. wPEP is not an official token of the Pepecoin project, and nothing here is financial advice.</p></details>
       <details><summary>Is wPEP the same as the ERC-20 PEPE meme token?</summary>
         <p>No. wPEP is native <strong>Pepecoin (PEP)</strong>, a coin with its own blockchain (addresses start with <code>P</code>),
           wrapped 1:1 onto BNB Smart Chain. Every wPEP is backed by 1 PEP held in custody by Block Zero. The only wPEP contract is
@@ -272,8 +274,9 @@
 
   <!-- self-hosted, byte-identical to ethers@6.13.5 from npm (checked against the registry sha512) -->
   <script src="./vendor/ethers-6.13.5.umd.min.js"></script>
-  <!-- the shared header offers wPEP (not wBLOZ) once per wallet when it connects; decimals are read from the contract -->
-  <script src="https://bloz.org/assets/bloz-header.js?v=37" defer
+  <!-- the shared header offers wPEP, then wBLOZ, once per wallet when it connects; decimals are read from the contract -->
+  <script src="https://bloz.org/assets/bloz-header.js?v=38" defer
+    data-watch-token-also-wbloz
     data-watch-token-address="0xFb9E713401B7b9Eb60901e6528Cb59c1149Ccf3F"
     data-watch-token-symbol="wPEP"
     data-watch-token-image="https://bridge.bloz.org/pep/wpep-logo-200.png"></script>
